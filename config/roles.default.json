@@ -1,19 +1,6 @@
 {
   "schemaVersion": 2,
   "roles": {
-    "coordinator": {
-      "description": "Top-level Swarm coordinator for task breakdown, dispatch, verification, and Git commits.",
-      "prompt": null,
-      "readonly": false,
-      "workspace": "main",
-      "mode": "native",
-      "native": {
-        "provider": "google",
-        "model": "gemini-4-hydrogen-high",
-        "lowQuotaFallback": null
-      },
-      "cli": null
-    },
     "scout": {
       "description": "Strictly read-only local and remote reconnaissance, diagnosis, research, and baseline collection.",
       "prompt": "scout.md",
@@ -46,10 +33,10 @@
       "readonly": false,
       "workspace": "inherit",
       "concurrentWorkspace": "share",
-      "mode": "cli",
+      "mode": "native",
       "native": {
         "provider": "google",
-        "model": "gemini-4-hydrogen-high",
+        "model": "gemini-4-hydrogen-medium",
         "reworkModel": "gemini-4-neon-high",
         "lowQuotaFallback": "claude-sonnet-5-5-high"
       },
@@ -172,20 +159,6 @@
         "rework": null,
         "fallback": null
       }
-    },
-    "monitor": {
-      "description": "Optional Swarm stall monitor powered by built-in swarm_monitor skill.",
-      "prompt": null,
-      "skill": "swarm_monitor",
-      "readonly": true,
-      "workspace": "inherit",
-      "mode": "native",
-      "native": {
-        "provider": "google",
-        "model": "gemini-3.8-flash-low",
-        "lowQuotaFallback": null
-      },
-      "cli": null
     }
   },
   "reviews": {
@@ -210,11 +183,9 @@
     }
   },
   "slots": {
-    "coordinator": "coordinator",
     "recon": "scout",
     "plan": "plan",
     "implement": "worker",
-    "monitor": "monitor",
     "review": "default",
     "interrogate": "default",
     "council": "council"

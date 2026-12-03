@@ -114,33 +114,23 @@ class ResolveRolesTest(unittest.TestCase):
                 "user": None,
                 "project": None,
             },
-            "roleCount": 8,
+            "roleCount": 6,
             "reviewCount": 2,
-            "cliRoleCount": 2,
+            "cliRoleCount": 1,
         })
         dump = self.success("dump")
         self.assertEqual(dump["schemaVersion"], 2)
         self.assertEqual(dump["pluginRoot"], str(ROOT))
         self.assertEqual(dump["sources"], result["sources"])
         self.assertEqual(list(dump["roles"]), [
-            "coordinator", "scout", "plan", "worker", "reviewer-gemini",
-            "reviewer-claude", "reviewer-codex", "monitor",
+            "scout", "plan", "worker", "reviewer-gemini",
+            "reviewer-claude", "reviewer-codex",
         ])
         self.assertEqual(dump["slots"], {
-            "coordinator": "coordinator", "recon": "scout", "plan": "plan",
-            "implement": "worker", "monitor": "monitor", "review": "default",
-            "interrogate": "default", "council": "council",
+            "recon": "scout", "plan": "plan", "implement": "worker",
+            "review": "default", "interrogate": "default", "council": "council",
         })
         self.assertEqual(dump["cliRoles"], [
-            {
-                "id": "worker",
-                "provider": "openai",
-                "binary": "codex",
-                "readonly": False,
-                "hasPreflight": True,
-                "hasRework": False,
-                "hasFallback": False,
-            },
             {
                 "id": "reviewer-codex",
                 "provider": "openai",
@@ -158,8 +148,10 @@ class ResolveRolesTest(unittest.TestCase):
         worker = self.success("role", "worker")
         self.assertEqual(worker, dump["roles"]["worker"])
         self.assertEqual(worker["id"], "worker")
-        self.assertEqual(worker["effectiveProvider"], "openai")
-        self.assertTrue(worker["requiresCliPreflight"])
+        self.assertEqual(worker["mode"], "native")
+        self.assertEqual(worker["effectiveProvider"], "google")
+        self.assertFalse(worker["requiresCliPreflight"])
+        self.assertEqual(worker["native"]["model"], "gemini-4-hydrogen-medium")
         self.assertEqual(worker["cli"]["outerModel"], "gemini-3.8-flash-medium")
         self.assertEqual(worker["cli"]["timeoutSeconds"], 600)
         self.assertEqual(worker["cli"]["preflight"]["timeoutSeconds"], 30)
@@ -172,12 +164,6 @@ class ResolveRolesTest(unittest.TestCase):
         self.assertEqual(self.success("slot", "implement"), {
             "slot": "implement", "kind": "role", "target": "worker", "role": worker,
         })
-        coordinator = dump["roles"]["coordinator"]
-        self.assertIsNone(coordinator["promptPath"])
-        self.assertIsNone(coordinator["promptSource"])
-        self.assertEqual(coordinator["native"]["reworkModel"], coordinator["native"]["model"])
-        self.assertFalse(coordinator["requiresCliPreflight"])
-        self.assertEqual(dump["roles"]["monitor"]["skill"], "swarm_monitor")
 
         for name, providers, cli_roles in [
             ("default", ["google", "anthropic"], []),
@@ -202,6 +188,8 @@ class ResolveRolesTest(unittest.TestCase):
         self.invalid(self.role("worker", mode="codex"), "$.roles.worker.mode", "cli")
         self.invalid(self.role("worker", codex={"provider": "openai"}), "$.roles.worker.codex", "cli")
         self.invalid({"slots": {"codexReview": "council"}}, "$.slots.codexReview", "schemaVersion 2")
+        self.invalid({"slots": {"coordinator": "coordinator"}}, "$.slots.coordinator", "removed")
+        self.invalid({"slots": {"monitor": "monitor"}}, "$.slots.monitor", "removed")
 
     def test_custom_pi_and_omp_cli_roles_and_normalization(self):
         self.config(self.user_config, {
@@ -261,15 +249,15 @@ class ResolveRolesTest(unittest.TestCase):
         })
 
         cli_roles = self.success(*options, "cli-roles")
-        self.assertEqual([entry["id"] for entry in cli_roles], ["worker", "reviewer-codex", "pi-worker", "omp-worker"])
-        self.assertFalse(cli_roles[2]["hasPreflight"])
-        self.assertTrue(cli_roles[3]["hasPreflight"])
+        self.assertEqual([entry["id"] for entry in cli_roles], ["reviewer-codex", "pi-worker", "omp-worker"])
+        self.assertFalse(cli_roles[1]["hasPreflight"])
+        self.assertTrue(cli_roles[2]["hasPreflight"])
 
     def test_cli_roles_subcommand(self):
         entries = self.success("cli-roles")
-        self.assertEqual([e["id"] for e in entries], ["worker", "reviewer-codex"])
+        self.assertEqual([e["id"] for e in entries], ["reviewer-codex"])
         lines = self.invoke("cli-roles", "--format", "lines")
-        self.assertEqual((lines.returncode, lines.stdout, lines.stderr), (0, "worker\nreviewer-codex\n", ""))
+        self.assertEqual((lines.returncode, lines.stdout, lines.stderr), (0, "reviewer-codex\n", ""))
 
         # Explicit selection: missing -> 3, native without cli -> 1, native with cli -> 0
         self.failure(self.invoke("cli-roles", "missing"), 3, "missing")
@@ -321,7 +309,7 @@ class ResolveRolesTest(unittest.TestCase):
 
     def test_null_deletion_recreation_and_named_nulls(self):
         self.config(self.user_config, {
-            "roles": {"worker": None, "monitor": None}, "reviews": {"default": None, "council": None},
+            "roles": {"worker": None, "scout": None}, "reviews": {"default": None, "council": None},
         })
         self.config(self.project_config, {
             "roles": {"worker": {
@@ -332,7 +320,7 @@ class ResolveRolesTest(unittest.TestCase):
                 "members": ["reviewer-gemini"], "minDistinctProviders": 1,
                 "requireDistinctProviders": True, "allowSameProviderFallback": True,
             }},
-            "slots": {"monitor": None, "council": None},
+            "slots": {"recon": None, "council": None},
         })
         options = ("--user-config-dir", self.user_dir, "--project-config-dir", self.project_dir)
         dump = self.success(*options, "dump")
@@ -344,7 +332,7 @@ class ResolveRolesTest(unittest.TestCase):
         self.assertIsNone(worker["promptPath"])
         self.assertNotIn("description", dump["reviews"]["default"])
         self.assertNotIn("onIncomplete", dump["reviews"]["default"])
-        for command, name in [("role", "monitor"), ("review", "council"), ("slot", "monitor"), ("slot", "council")]:
+        for command, name in [("role", "scout"), ("review", "council"), ("slot", "recon"), ("slot", "council")]:
             with self.subTest(command=command, name=name):
                 self.failure(self.invoke(*options, command, name), 3, name)
 
@@ -433,7 +421,7 @@ class ResolveRolesTest(unittest.TestCase):
         worker = self.success("--cwd", nested, "role", "worker", env=env)
         self.assertEqual(worker["promptPath"], str(prompt))
         self.assertEqual(worker["promptSource"], "project")
-        self.assertEqual(worker["native"]["model"], "gemini-4-hydrogen-high")
+        self.assertEqual(worker["native"]["model"], "gemini-4-hydrogen-medium")
         prompt.unlink()
         prompt.parent.rmdir()
         self.write(nearest / "templates" / "codex" / "worker-codex.config.toml", "")
@@ -516,12 +504,11 @@ class ResolveRolesTest(unittest.TestCase):
                      1, "project", self.project_config, "$.roles.worker.native.model")
 
     def test_role_ids_and_slot_constraints(self):
-        for name in ["all", "coordinator-temp", "UPPER", "x" * 25, "def.bad"]:
+        for name in ["all", "coordinator", "coordinator-temp", "UPPER", "x" * 25, "def.bad"]:
             with self.subTest(name=name):
                 self.invalid(self.role(name, prompt=None), name)
         cases = [
-            ("coordinator", None), ("coordinator", "worker"), ("recon", "worker"),
-            ("plan", "worker"), ("plan", "coordinator"), ("implement", "missing"),
+            ("recon", "worker"), ("plan", "worker"), ("implement", "missing"),
             ("review", "missing"), ("interrogate", "worker"),
         ]
         for slot, target in cases:
@@ -529,17 +516,16 @@ class ResolveRolesTest(unittest.TestCase):
                 self.invalid({"slots": {slot: target}}, "$.slots." + slot)
         self.failure(self.override({"roles": {"worker": None}}, "validate"), 1, "$.slots.implement")
         self.failure(self.override({"reviews": {"council": None}}, "validate"), 1, "$.slots.council")
-        self.invalid(self.role("coordinator", workspace="inherit"), "$.roles.coordinator.workspace")
 
     def test_execution_mode_and_cli_validation(self):
         project_cases = [
             (self.role("scout", native=None), "$.roles.scout.native"),
-            (self.role("worker", cli=None), "$.roles.worker.cli"),
-            (self.role("worker", native=None), "$.roles.worker.cli.fallbackToNativeOnPreflightFail"),
+            (self.role("worker", mode="cli", cli=None), "$.roles.worker.cli"),
+            (self.role("worker", mode="cli", native=None), "$.roles.worker.cli.fallbackToNativeOnPreflightFail"),
         ]
         user_cases = [
-            (self.role("worker", cli={"provider": None}), "$.roles.worker.cli.provider"),
-            (self.role("worker", cli={"binary": None}), "$.roles.worker.cli.binary"),
+            (self.role("worker", mode="cli", cli={"provider": None}), "$.roles.worker.cli.provider"),
+            (self.role("worker", mode="cli", cli={"binary": None}), "$.roles.worker.cli.binary"),
             (self.role("worker", cli={"outerModel": ""}), "$.roles.worker.cli.outerModel"),
             (self.role("worker", cli={"promptInput": "file"}), "$.roles.worker.cli.promptInput"),
             (self.role("worker", cli={"promptInput": "arg"}), "$.roles.worker.cli.stdinArg"),
@@ -559,7 +545,7 @@ class ResolveRolesTest(unittest.TestCase):
             (self.role("worker", cli={"preflight": {"command": [""]}}), "$.roles.worker.cli.preflight.command[0]"),
             (self.role("worker", cli={"preflight": {"timeoutSeconds": 0}}), "$.roles.worker.cli.preflight.timeoutSeconds"),
             (self.role("worker", cli={"preflight": {"env": {"A": 1}}}), "$.roles.worker.cli.preflight.env.A"),
-            (self.role("worker", native=None, cli={"fallbackToNativeOnPreflightFail": False}),
+            (self.role("worker", mode="cli", native=None, cli={"fallbackToNativeOnPreflightFail": False}),
              "$.roles.worker.cli.fallbackToNativeOnTransientFailure"),
         ]
         for config, path in project_cases:
@@ -571,7 +557,7 @@ class ResolveRolesTest(unittest.TestCase):
 
     def test_cli_rework_and_fallback_same_binary_inheritance(self):
         self.config(self.user_config, {"roles": {
-            "worker": {"cli": {
+            "worker": {"mode": "cli", "cli": {
                 "env": {"KEEP": "base", "CHANGE": "base"},
                 "sessionArgs": ["--session-id", "{session_id}"],
                 "newSessionArgs": ["--new-session"],
@@ -740,7 +726,7 @@ class ResolveRolesTest(unittest.TestCase):
                 ({"preflight": {"env": {}}}, ".preflight.command"),
             ]:
                 with self.subTest(variant=variant, override=override):
-                    self.invalid_user(self.role("worker", cli={variant: override}), path + suffix)
+                    self.invalid_user(self.role("worker", mode="cli", cli={variant: override}), path + suffix)
         self.config(self.user_config, self.role("worker", mode="native", cli={
             "rework": {"provider": None}, "fallback": {"binary": None, "promptInput": None, "outerModel": None},
         }))

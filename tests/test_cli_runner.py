@@ -44,6 +44,7 @@ class CliRunnerTest(unittest.TestCase):
             "GBSTACK_PROJECT_CONFIG_DIR": str(self.project_dir),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
+        self.write_user_config({"roles": {"worker": {"mode": "cli"}}})
 
     def write(self, path, contents):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,7 +60,16 @@ class CliRunnerTest(unittest.TestCase):
         return self.write(self.project_dir / "roles.json", json.dumps(config))
 
     def write_user_config(self, config):
-        return self.write(self.user_dir / "roles.json", json.dumps(config))
+        normalized = dict(config)
+        roles = dict(normalized.get("roles", {}))
+        worker = roles.get("worker")
+        if worker is None and "worker" not in roles:
+            roles["worker"] = {"mode": "cli"}
+        elif isinstance(worker, dict) and "mode" not in worker:
+            roles["worker"] = {**worker, "mode": "cli"}
+        if roles:
+            normalized["roles"] = roles
+        return self.write(self.user_dir / "roles.json", json.dumps(normalized))
 
     def run_preflight(self, *args, env=None, cwd=None, executable=PREFLIGHT):
         return subprocess.run(

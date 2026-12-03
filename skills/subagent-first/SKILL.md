@@ -24,11 +24,9 @@ description: >-
 
 | 槽位 | 剧本或技能中的用途 |
 |---|---|
-| `coordinator` | 顶层 Coordinator |
 | `recon` | `scout` 本地与远端严格只读取证与诊断（禁任何本地/远端写文件、`/tmp` 脚本、编译或状态变更） |
 | `plan` | `plan` 设计与规划 |
 | `implement` | `worker` 覆盖所有改变本地或远端状态的任务（含代码修改、非只读诊断/压测、远端/`/tmp` 脚本等） |
-| `monitor` | `monitor`，仅多路并发写或长耗时多阶段接力时按需启用 |
 | `review` | 常规 Review Gate 和 PR 的独立 `reviewer` |
 | `interrogate` | 对抗审查的 `reviewer` |
 | `council` | 显式 [`council`](../council/SKILL.md) 的异构 `reviewer` |
@@ -60,7 +58,6 @@ description: >-
 - CLI 返工唤醒原成员并沿用原 `ROLE_ID`；若上一轮汇报附带 `[pi-rpc] session_id=...`，在 brief 中补充 `SESSION_ID: <id>` 以复用热会话与 prompt cache。任务若已切到 `fallback`，brief 继续用 `CLI_PROFILE: fallback`，不切回已失败的 profile；否则指定 `CLI_PROFILE: rework`。未配置 `cli.rework` 时，runner 沿用基础 `cli`（`effectiveProfile: default`）。有 `cli.rework` 且 `(ROLE_ID, rework)` 尚未通过会话预检时，先用 `--profile rework` 预检，失败按第二节处理。若生效的 `outerModel` 与当前外层模型不同，Coordinator 用 `swarm{action:"model", name, model}` 原地切换。
 - Coordinator 验收后独占 `git add -- <明确路径>` 和 `git commit`。未授权不得 `push`。
 - 集成验收后主动 `kill` 无后续任务的完工业务成员，先确认 `waiting`，需提交时等 `git commit` 成功。只读交付消费后可 `kill`。异常、取消或驳回的隔离工作区先披露并确认去留再 `kill`。
-- 有 `monitor` 时在最终汇报前向面板发送无 `@` 的 `[done] <summary>`。
 
 ## 五、环境阻塞与运行期故障恢复
 
@@ -94,7 +91,7 @@ description: >-
 
 匹配任务后，**先读对应剧本再拆任务与写 brief**。初始上下文不全量预读八篇。若八篇均不匹配，按常规 `subagent-first` 拆解。
 
-剧本沿用前六节的分工与门禁。Coordinator 按第二节将剧本中的角色引用解析为槽位，落实写前基线和 Review Gate，并在多路并发写或长耗时多阶段接力时按需启用 `monitor`。验收后由 Coordinator 独占 `git add -- <明确路径>` 与 `git commit`。
+剧本沿用前六节的分工与门禁。Coordinator 按第二节将剧本中的角色引用解析为槽位，落实写前基线和 Review Gate。验收后由 Coordinator 独占 `git add -- <明确路径>` 与 `git commit`。
 
 | 剧本 | 触发场景 | 路径 |
 |---|---|---|

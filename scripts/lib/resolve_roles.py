@@ -13,7 +13,7 @@ import sys
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 LAYERS = ("default", "user", "project")
-ROLE_SLOTS = ("coordinator", "recon", "plan", "implement", "monitor")
+ROLE_SLOTS = ("recon", "plan", "implement")
 REVIEW_SLOTS = ("review", "interrogate", "council")
 ROLE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
 NATIVE_FALLBACK_FLAGS = ("fallbackToNativeOnPreflightFail", "fallbackToNativeOnTransientFailure")
@@ -237,6 +237,18 @@ class Resolver:
                     field,
                     "slots.codexReview was removed in schemaVersion 2; migrate to schemaVersion 2 and remove slots.codexReview",
                 )
+            if path == ("slots",) and key == "coordinator":
+                raise ConfigError(
+                    source,
+                    field,
+                    "slots.coordinator was removed; gbstack no longer configures coordinator",
+                )
+            if path == ("slots",) and key == "monitor":
+                raise ConfigError(
+                    source,
+                    field,
+                    "slots.monitor was removed; gbstack no longer manages monitor",
+                )
             if len(path) == 2 and path[0] == "roles" and key == "codex":
                 raise ConfigError(
                     source,
@@ -264,7 +276,7 @@ class Resolver:
                     field,
                     f"project config cannot define or override '{key}' without --allow-project-cli",
                 )
-            if path == ("roles",) and (not ROLE_ID.fullmatch(key) or key == "all" or key.startswith("coordinator-")):
+            if path == ("roles",) and (not ROLE_ID.fullmatch(key) or key in ("all", "coordinator") or key.startswith("coordinator-")):
                 raise ConfigError(source, field, "invalid or reserved role ID")
             old = base.get(key)
             if old is not None and new is not None and type(old) is not type(new):
@@ -545,7 +557,7 @@ class Resolver:
         member_roles = {}
         for index, member in enumerate(members):
             field = (*path, "members", index)
-            if not isinstance(member, str) or member == "coordinator" or member not in self.roles:
+            if not isinstance(member, str) or member not in self.roles:
                 self.invalid(field, f"invalid or missing review member: {member!r}")
             if member in member_roles:
                 self.invalid(field, f"duplicate review member: {member}")
@@ -685,22 +697,14 @@ class Resolver:
             path = ("slots", slot)
             if slot not in self.slots:
                 self.invalid(path, "missing slot")
-            target = self.expect(self.slots, ("slots",), slot, str, optional=slot != "coordinator")
+            target = self.expect(self.slots, ("slots",), slot, str, optional=True)
             if target is None:
                 continue
-            if target == "coordinator" and slot != "coordinator":
-                self.invalid(path, "reserved coordinator role")
             registry = "roles" if slot in ROLE_SLOTS else "reviews"
             entries = self.roles if registry == "roles" else self.reviews
             if target not in entries:
                 source = self.latest_source(path, (registry, target))
                 self.invalid(path, f"target {target!r} is missing or disabled", source)
-            if slot == "coordinator" and self.roles[target]["workspace"] != "main":
-                workspace_field = ("roles", target, "workspace")
-                source = self.latest_source(path, workspace_field)
-                if target == "coordinator":
-                    path = workspace_field
-                self.invalid(path, "coordinator slot requires workspace 'main'", source)
             if slot in ("recon", "plan") and not self.roles[target]["readonly"]:
                 self.invalid(
                     path,

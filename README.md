@@ -66,18 +66,19 @@ or set `GBSTACK_ALLOW_PROJECT_CLI=1`. This opt-in also applies to project-level
 `rework` and `fallback` overrides.
 
 **Built-in slots:**
-- Role slots (`ROLE_SLOTS`): `coordinator`, `recon`, `plan`, `implement`, `monitor`
+- Role slots (`ROLE_SLOTS`): `recon`, `plan`, `implement`
 - Review slots (`REVIEW_SLOTS`): `review`, `interrogate`, `council`
 
 When a user explicitly requests review by a specific CLI tool (such as `codex`,
 `pi`, `omp`, or `claude`), resolve it directly via `resolve-roles.sh role <id>`
 or a custom `review <id>` entry rather than a dedicated built-in slot.
 
-The default `roles.default.json` configures `worker` (Codex inline args,
-`outerModel: "gemini-3.8-flash-medium"`, with Native fallback) and
-`reviewer-codex` (Codex inline read-only args,
-`outerModel: "gemini-3.8-flash-medium"`, used in `council`) as built-in CLI role
-examples. Both ship with `"rework": null` and `"fallback": null`.
+The default `roles.default.json` configures `worker` in Native mode
+(`gemini-4-hydrogen-medium`) with an opt-in Codex CLI preset (`mode: "cli"`,
+Codex inline args, `outerModel: "gemini-3.8-flash-medium"`, with Native
+fallback), and enables `reviewer-codex` (Codex inline read-only args,
+`outerModel: "gemini-3.8-flash-medium"`, used in `council`) as a built-in CLI
+role. Both `cli` blocks ship with `"rework": null` and `"fallback": null`.
 
 ### Resolver commands
 
@@ -309,7 +310,7 @@ Run session-level read-only preflight checks when resolved roles or reviews have
 `requiresCliPreflight: true` (inspect active CLI roles via `cliRoles`):
 
 ```sh
-scripts/preflight-cli.sh --cwd /path/to/repo --role worker --profile rework
+scripts/preflight-cli.sh --cwd /path/to/repo --role reviewer-codex --profile rework
 scripts/preflight-cli.sh --cwd /path/to/repo --review council
 scripts/preflight-cli.sh --cwd /path/to/repo --all --profile all
 ```
