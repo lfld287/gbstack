@@ -43,6 +43,7 @@ disable-model-invocation: true
 ## 三、并行协作、轻量基线与自包含 Brief
 
 - 开局用 `swarm{action:"title"}` 命名；若环境提供 `swarm_pane`，则其与 `narrator` 互斥；若 `swarm{action:"add"}` 返回 `open_board`，首轮回复末行原样贴出最新 `open_board`。
+- 若环境提供 `update_steps` 且任务为明确的多步骤流程（通常 3–12 步，如侦察/设计/实现/验证/审查/提交），Coordinator 在开局与首个工具调用并行调用 `update_steps` 展示实时进度；纯问答、1–2 步简单请求或尚无法拆步的开放探索可跳过，不凑数。随阶段推进、重规划、并行派发（可同标多个 `in_progress`）或返工验收同步更新清单；仅在取得实证或完成验收后标为 `done`。该清单由 Coordinator 维护、面向主对话界面，与 `swarm_pane`（`plan.json`）概览及文本汇报互补、不互斥。
 - 同阶段无依赖任务同轮并行 `add`，有依赖等上游，同文件禁并发写。首轮 `add` 后结束本轮等待 `@coordinator` 唤醒，后续轮次用 `swarm_wait{since}` 等待，禁轮询。用 `#seq` 引用前文，需唤醒才用 `@name`。
 - Brief 自包含最新需求、验收标准、允许与禁止路径、关键事实、绝对工作区路径与 `cwd`、交付物、指定验证命令或人工判据、默认 10 分钟软期限。
 - Brief 写明审查判定、统一向 `@coordinator [done]` 交接、禁二次派活、禁 Git 提交推送、禁顺手重构。额外改动须先报理由获批。
@@ -61,6 +62,7 @@ disable-model-invocation: true
 - Coordinator 验收后独占 `git add -- <明确路径>` 和 `git commit`。未授权不得 `push`。
 - 集成验收后主动 `kill` 无后续任务的完工业务成员，先确认 `waiting`，需提交时等 `git commit` 成功。只读交付消费后可 `kill`。异常、取消或驳回的隔离工作区先披露并确认去留再 `kill`。
 - 有 `monitor` 时在最终汇报前向面板发送无 `@` 的 `[done] <summary>`。
+- 若本任务启用了 `update_steps`，在最终回复用户前（无论完成、取消、阻塞停手还是中止）必须最后一次调用 `update_steps`，将全部步骤更新为终态（`done` / `skipped` / `failed`），不得遗留 `pending` 或 `in_progress`，且**严禁传空数组 `[]`**（会报错 `steps must not be empty`）。
 
 ## 五、环境阻塞与运行期故障恢复
 
