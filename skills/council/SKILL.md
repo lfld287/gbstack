@@ -18,7 +18,10 @@ disable-model-invocation: true
 
 按 [`subagent-first`](../subagent-first/SKILL.md) 第二节定位 `<PLUGIN_ROOT>`，运行 `<PLUGIN_ROOT>/scripts/resolve-roles.sh --cwd <WORKDIR> slot council`。槽位为 `null` 时查询退出 `3`，报告不可用并停止本次评议。解析失败时报告错误并停止派发。
 
-- 用 `review.memberRoles` 派发严格只读的成员。依各自的 `mode` 取 `native.model` 或 `cli.outerModel`（默认 `gemini-3.8-flash-medium`；`CLI` 模式在 brief 中写明 `执行模式: CLI`、`ROLE_ID` 与 `PLUGIN_ROOT`，`Native` 写明 `执行模式: Native`），在 brief 中附非空的 `promptPath` 并要求先读，禁止二次派活。`review.requiresCliPreflight` 为真时，按 `slot council` 解析出的 `review.id` 运行 `<PLUGIN_ROOT>/scripts/preflight-cli.sh --cwd '<WORKDIR>' --review <review.id>`（或对 `review.cliRoles` 逐个传 `--role <id>`；不可直接硬编码槽位名）预检所需 CLI 成员。
+- 按 `slot council` 返回的 `kind` 分支派发严格只读的成员：
+  - `kind == "review"`：用 `review.memberRoles` 派发多成员；`review.requiresCliPreflight` 为真时运行 `<PLUGIN_ROOT>/scripts/preflight-cli.sh --cwd '<WORKDIR>' --review <review.id>`（或对 `review.cliRoles` 逐个传 `--role <id>`；不可直接硬编码槽位名）预检所需 CLI 成员。
+  - `kind == "role"`：按单个只读 `role` 派发（无 `review.memberRoles` / `review.onIncomplete`）；`role.requiresCliPreflight` 为真时传 `--role <role.id>` 预检。因 `council` 默认要求异构多提供商覆盖，若未获用户显式授权单路评议，须按缺家阻断（`block`）或标 `未审完:` 并报告缺失异构覆盖。
+  - 两种情况均依各自的 `mode` 取 `native.model` 或 `cli.outerModel`（默认 `gemini-3.8-flash-medium`；`CLI` 模式在 brief 中写明 `执行模式: CLI`、`ROLE_ID` 与 `PLUGIN_ROOT`，`Native` 写明 `执行模式: Native`），在 brief 中附非空的 `promptPath` 并要求先读，禁止二次派活。
 - 默认配置要求三家不同提供商。用户可点名覆盖成员或标为 `non-blocking`。派发前按 `review.requireDistinctProviders` 和 `review.minDistinctProviders` 核对实际覆盖。成员不可用、预检失败或低配额导致缺家时，按 `review.onMissingProvider` 报告缺项，默认停下交用户决定。回退遵守 `review.allowSameProviderFallback` 和协调手册的预检规则，严禁静默降级凑数。
 
 - **Swarm**　仅顶层 Coordinator 调度。完成所需预检后，并行用 `swarm{action:"add"}` 派发解析后的成员。
@@ -28,7 +31,7 @@ disable-model-invocation: true
 
 1. 每轮让成员并行独立只读审查同一固定快照。成员返回即核对代码与事实，整理有效发现与分歧。所有阻塞成员本轮全部返回前，禁止修改同一工作区文件。修复前若仍有 `non-blocking` 成员在同一工作区运行，须先终止这些成员，或确认已无成员继续读取该工作区。其迟到结果仅作参考。
 2. 主控逐条判断是否值得改，优先核查运行时证据，反驳超出目标的建议和无运行时证据的防御兜底。改变公共接口、扩大范围或执行不可逆操作前，停下请用户拍板。
-3. 任一阻塞成员本轮失败或返回 `未审完:` 时，按 `review.onIncomplete` 停止收敛循环，保留 `未审完:` 及相关证据，默认交用户拍板。仅当全部阻塞成员完整完成本轮并满足提供商覆盖要求，才可在全员满意或无值得修的阻塞项时按收敛结束。轮次上限取 `review.maxRounds`（默认配置为 **3 轮**），用户明确指定时从其要求。达上限仍未收敛时停止循环，汇总剩余分歧交用户拍板。
+3. 任一阻塞成员本轮失败或返回 `未审完:` 时，`kind == "review"` 按 `review.onIncomplete` 停止收敛循环，`kind == "role"` 直接停止收敛循环，保留 `未审完:` 及相关证据并交用户拍板。仅当全部阻塞成员完整完成本轮并满足提供商覆盖要求，才可在全员满意或无值得修的阻塞项时按收敛结束。轮次上限在 `kind == "review"` 时取 `review.maxRounds`（默认配置及 `kind == "role"` 为 **3 轮**），用户明确指定时从其要求。达上限仍未收敛时停止循环，汇总剩余分歧交用户拍板。
 4. 显式触发 `/council` 默认授权在已定本地工作区范围内做最小修复并复审。若用户要求仅只读评审或讲解 PR，或命中只读 [`pr-review`](../subagent-first/playbooks/pr-review.md) 场景，从准备快照起保持只读，首轮汇报结论后待用户拍板再转入修复。仍有轮次且确认需改时，等全部阻塞成员停审后做最小修复并复跑验证。Swarm 由 Coordinator 采集写前基线后派 `worker` 修改，Coordinator 不代写业务代码。随后将修复后的同一快照交全部阻塞成员进行下一轮（Round N+1）。
 
 ## 输出

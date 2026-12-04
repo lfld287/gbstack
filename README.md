@@ -66,15 +66,16 @@ or set `GBSTACK_ALLOW_PROJECT_CLI=1`. This opt-in also applies to project-level
 `rework` and `fallback` overrides.
 
 **Built-in slots:**
-- Role slots (`ROLE_SLOTS`): `recon`, `plan`, `implement`, `monitor`
-- Review slots (`REVIEW_SLOTS`): `review`, `interrogate`, `council`
+- Role slots (`ROLE_SLOTS`): `recon`, `plan` (bidirectional, see below), `implement`, `monitor`
+- Review slots (`REVIEW_SLOTS`): `review`, `interrogate`, `council` (all three bidirectional, see below)
+- Bidirectional slots (`plan`, `review`, `interrogate`, `council`): each accepts either a single readonly role (`roles.*`) or a multi-member review/design group (`reviews.*`). Defining the same ID in both `roles` and `reviews` for a bidirectional slot fails validation as ambiguous. When consuming `resolve-roles.sh slot <name>`, inspect the returned `kind` (`"role"` or `"review"`) to read `role` vs `review` (and pass `--role <role.id>` vs `--review <review.id>` to `preflight-cli.sh` when `requiresCliPreflight` is true).
 
 When a user explicitly requests review by a specific CLI tool (such as `codex`,
 `pi`, `omp`, or `claude`), resolve it directly via `resolve-roles.sh role <id>`
 or a custom `review <id>` entry rather than a dedicated built-in slot.
 
 The default `roles.default.json` configures `worker` in Native mode
-(`gemini-4-hydrogen-medium`) with an opt-in Codex CLI preset (`mode: "cli"`,
+(`gemini-4-hydrogen-high`) with an opt-in Codex CLI preset (`mode: "cli"`,
 Codex inline args, `outerModel: "gemini-3.8-flash-medium"`, with Native
 fallback), and enables `reviewer-codex` (Codex inline read-only args,
 `outerModel: "gemini-3.8-flash-medium"`, used in `council`) as a built-in CLI

@@ -18,17 +18,17 @@ disable-model-invocation: true
 
 ## 2. 解析角色与预检
 
-- 按 [`subagent-first`](../subagent-first/SKILL.md) 第二节定位 `<PLUGIN_ROOT>`，解析 `slot review`（用户明确指定其他审查组或工具时改用对应 `review <id>` 或 `role <id>`）与 `slot implement`。
-- 槽位缺失（退出 `3`）或配置校验失败（退出 `1`）时立即停止并报告。任一角色或审查组 `requiresCliPreflight` 为真时，按协调手册完成只读预检与回退判定。
+- 按 [`subagent-first`](../subagent-first/SKILL.md) 第二节定位 `<PLUGIN_ROOT>`，解析 `slot review`（用户明确指定其他审查组或工具时改用对应 `review <id>` 或 `role <id>`）与 `slot implement`。按 `slot review` 返回的 `kind` 分支：`kind == "review"` 读取 `review.memberRoles` 并用 `--review <review.id>` 预检；`kind == "role"` 读取单个只读 `role`（无 `review.memberRoles` / `review.onIncomplete`）并用 `--role <role.id>` 预检。
+- 槽位缺失（退出 `3`）或配置校验失败（退出 `1`）时立即停止并报告。`requiresCliPreflight` 为真时，按协调手册完成只读预检与回退判定。
 
 ## 3. 审查 → 修复 → 复审闭环（最多 3 轮）
 
 每完成一次完整审查记为 **Round N**，默认上限 **3 轮**（用户明确指定其他轮次上限时从其要求）。
 
-1. **只读审查（Review）**　在固定快照上并行派发 `slots.review` 的严格只读审查成员（依 [`subagent-first`](../subagent-first/SKILL.md) 第二、四节传模型、附 `promptPath` 并核对提供商覆盖）。本轮全部阻塞审查成员返回前，禁止修改同一工作区文件。
+1. **只读审查（Review）**　在固定快照上并行派发 `slots.review` 的严格只读审查成员（`kind == "review"` 时派发 `review.memberRoles`，`kind == "role"` 时派发单个只读 `role`；依 [`subagent-first`](../subagent-first/SKILL.md) 第二、四节传模型、附 `promptPath` 并核对提供商覆盖，若要求异构覆盖而仅配置单角色则标 `未审完:`）。本轮全部阻塞审查成员返回前，禁止修改同一工作区文件。
 2. **裁决（Triage）**　Coordinator 逐条核验代码与运行时证据，执行 [`subagent-first`](../subagent-first/SKILL.md) 第四节的反过度防御与「是否值得做」裁决：剔除假想边界、无运行时证据的空值/兜底保护、纯风格抱怨与低 ROI 项。涉及公共接口变更、扩大范围或不可逆操作前，停下请用户拍板。
 3. **提前收敛或异常中止**
-   - 任一阻塞审查成员失败或返回 `未审完:` 时，按 `review.onIncomplete` 停止循环并披露缺项，严禁按“没问题”放行。
+   - 任一阻塞审查成员失败或返回 `未审完:` 时，`kind == "review"` 按 `review.onIncomplete` 处理，`kind == "role"` 直接停止循环并披露缺项，严禁按“没问题”放行。
    - 全部阻塞审查成员完整完成且满足提供商覆盖，且**无经裁决值得修的阻塞项** → 立即结束循环并汇报收敛结果。
 4. **最小修复与验证（Fix & Verify）**　仅当 `N < 3` 且存在经裁决值得修的阻塞项时，确认所有审查成员均已停审，采集当前态写前基线后派 `worker`（`slots.implement`）做最小修复并实跑验证命令（Coordinator 不代写业务代码；未推进或复验失败受 [`subagent-first`](../subagent-first/SKILL.md) 第四节非审查返工上限约束）。验证通过后将新快照送入 `Round N+1` 复审。
 5. **满 3 轮硬停并询问用户**　完成第 3 轮审查后若**仍有未解决的阻塞项**，**立即停止循环，严禁自动进入第 4 轮**。汇总前 3 轮已解决项、剩余阻塞项、验证输出与继续成本，明确询问用户是否继续下一轮（或开启下一批最多 3 轮），获批后再继续。

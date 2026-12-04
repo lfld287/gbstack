@@ -152,7 +152,7 @@ class ResolveRolesTest(unittest.TestCase):
         self.assertEqual(worker["mode"], "native")
         self.assertEqual(worker["effectiveProvider"], "google")
         self.assertFalse(worker["requiresCliPreflight"])
-        self.assertEqual(worker["native"]["model"], "gemini-4-hydrogen-medium")
+        self.assertEqual(worker["native"]["model"], "gemini-4-hydrogen-high")
         self.assertEqual(worker["cli"]["outerModel"], "gemini-3.8-flash-medium")
         self.assertEqual(worker["cli"]["timeoutSeconds"], 600)
         self.assertEqual(worker["cli"]["preflight"]["timeoutSeconds"], 30)
@@ -427,7 +427,7 @@ class ResolveRolesTest(unittest.TestCase):
         worker = self.success("--cwd", nested, "role", "worker", env=env)
         self.assertEqual(worker["promptPath"], str(prompt))
         self.assertEqual(worker["promptSource"], "project")
-        self.assertEqual(worker["native"]["model"], "gemini-4-hydrogen-medium")
+        self.assertEqual(worker["native"]["model"], "gemini-4-hydrogen-high")
         prompt.unlink()
         prompt.parent.rmdir()
         self.write(nearest / "templates" / "codex" / "worker-codex.config.toml", "")
@@ -516,6 +516,7 @@ class ResolveRolesTest(unittest.TestCase):
         cases = [
             ("recon", "worker"), ("plan", "worker"), ("implement", "missing"),
             ("review", "missing"), ("interrogate", "worker"),
+            ("recon", "default"), ("implement", "default"), ("monitor", "default"),
         ]
         for slot, target in cases:
             with self.subTest(slot=slot, target=target):
@@ -1004,6 +1005,187 @@ class ResolveRolesTest(unittest.TestCase):
             "$.roles.custom-mcp.mode",
             "cli",
             "{pluginRoot}/scripts/pi-rpc-ctl.sh",
+        )
+
+    def test_bidirectional_slots_and_ambiguity(self):
+        # 1. slots.plan pointing to reviews.*
+        self.config(self.user_config, {
+            "reviews": {
+                "plan-dual": {
+                    "members": ["plan", "scout"],
+                    "minDistinctProviders": 1,
+                },
+            },
+            "slots": {
+                "plan": "plan-dual",
+            },
+        })
+        plan_validate = self.success("--user-config-dir", self.user_dir, "validate")
+        self.assertTrue(plan_validate["ok"])
+        plan_slot = self.success("--user-config-dir", self.user_dir, "slot", "plan")
+        plan_review = self.success("--user-config-dir", self.user_dir, "review", "plan-dual")
+        self.assertEqual(plan_slot, {
+            "slot": "plan",
+            "kind": "review",
+            "target": "plan-dual",
+            "review": plan_review,
+        })
+        self.assertEqual([r["id"] for r in plan_slot["review"]["memberRoles"]], ["plan", "scout"])
+
+        # 2. slots.review / interrogate / council pointing to a single readonly role
+        self.config(self.user_config, {
+            "slots": {
+                "review": "reviewer-claude",
+                "interrogate": "scout",
+                "council": "plan",
+            },
+        })
+        self.assertTrue(self.success("--user-config-dir", self.user_dir, "validate")["ok"])
+        impl_slot = self.success("--user-config-dir", self.user_dir, "slot", "implement")
+        self.assertEqual(impl_slot["kind"], "role")
+        self.assertEqual(impl_slot["role"]["id"], "worker")
+        for slot_name, role_id in [
+            ("review", "reviewer-claude"),
+            ("interrogate", "scout"),
+            ("council", "plan"),
+        ]:
+            with self.subTest(slot=slot_name, role_id=role_id):
+                role_obj = self.success("--user-config-dir", self.user_dir, "role", role_id)
+                self.assertEqual(
+                    self.success("--user-config-dir", self.user_dir, "slot", slot_name),
+                    {"slot": slot_name, "kind": "role", "target": role_id, "role": role_obj},
+                )
+
+        # 3. Bidirectional slots pointing to non-readonly role must fail with readonly error
+        for slot_name in ("plan", "review", "interrogate", "council"):
+            with self.subTest(non_readonly_slot=slot_name):
+                self.invalid({"slots": {slot_name: "worker"}}, "$.slots." + slot_name, "readonly")
+
+        # 4. Ambiguous target in both roles and reviews for bidirectional slots,
+        #    while role-only slots (implement) are unaffected by same-named review.
+        self.config(self.user_config, {
+            "roles": {
+                "dual-name": {
+                    "readonly": True,
+                    "workspace": "inherit",
+                    "prompt": None,
+                    "mode": "native",
+                    "native": {"provider": "google", "model": "gemini-4-hydrogen-medium"},
+                },
+            },
+            "reviews": {
+                "dual-name": {
+                    "members": ["plan", "scout"],
+                    "minDistinctProviders": 1,
+                },
+                "worker": {
+                    "members": ["plan", "scout"],
+                    "minDistinctProviders": 1,
+                },
+            },
+            "slots": {
+                "implement": "worker",
+            },
+        })
+        self.assertTrue(self.success("--user-config-dir", self.user_dir, "validate")["ok"])
+        impl_slot = self.success("--user-config-dir", self.user_dir, "slot", "implement")
+        self.assertEqual(impl_slot["kind"], "role")
+        self.assertEqual(impl_slot["role"]["id"], "worker")
+
+        for slot_name in ("plan", "review", "interrogate", "council"):
+            with self.subTest(ambiguous_slot=slot_name):
+                self.config(self.project_config, {"slots": {slot_name: "dual-name"}})
+                self.failure(
+                    self.invoke("--user-config-dir", self.user_dir, "--project-config-dir", self.project_dir, "validate"),
+                    1,
+                    "$.slots." + slot_name,
+                    "ambiguous",
+                    "roles",
+                    "reviews",
+                )
+
+        # 5. Source attribution when target is disabled (null) in user or project layer
+        self.config(self.user_config, {
+            "roles": {
+                "custom-reviewer": {
+                    "readonly": True,
+                    "workspace": "inherit",
+                    "prompt": None,
+                    "mode": "native",
+                    "native": {"provider": "google", "model": "gemini-4-hydrogen-medium"},
+                },
+            },
+            "reviews": {
+                "plan-dual": {
+                    "members": ["plan", "scout"],
+                    "minDistinctProviders": 1,
+                },
+            },
+            "slots": {
+                "plan": "plan-dual",
+                "review": "custom-reviewer",
+            },
+        })
+        self.config(self.project_config, {
+            "reviews": {
+                "plan-dual": None,
+            },
+        })
+        self.failure(
+            self.invoke("--user-config-dir", self.user_dir, "--project-config-dir", self.project_dir, "validate"),
+            1,
+            "project",
+            self.project_config,
+            "$.slots.plan",
+            "missing or disabled",
+        )
+        self.config(self.project_config, {
+            "roles": {
+                "custom-reviewer": None,
+            },
+        })
+        self.failure(
+            self.invoke("--user-config-dir", self.user_dir, "--project-config-dir", self.project_dir, "validate"),
+            1,
+            "project",
+            self.project_config,
+            "$.slots.review",
+            "missing or disabled",
+        )
+
+        # Cross-layer source attribution when user disables/misses a bidirectional target
+        # and project overrides an unrelated entry in the other registry.
+        self.config(self.user_config, {"reviews": {"council": None}})
+        self.config(self.project_config, {"roles": {"scout": {"native": {"model": "project-scout"}}}})
+        self.failure(
+            self.invoke("--user-config-dir", self.user_dir, "--project-config-dir", self.project_dir, "validate"),
+            1,
+            "user",
+            self.user_config,
+            "$.slots.council",
+            "missing or disabled",
+        )
+
+        self.config(self.user_config, {"slots": {"plan": "nonexistent-plan"}})
+        self.config(self.project_config, {"roles": {"scout": {"native": {"model": "project-scout"}}}})
+        self.failure(
+            self.invoke("--user-config-dir", self.user_dir, "--project-config-dir", self.project_dir, "validate"),
+            1,
+            "user",
+            self.user_config,
+            "$.slots.plan",
+            "missing or disabled",
+        )
+
+        self.config(self.user_config, {"roles": {"plan": None}})
+        self.config(self.project_config, {"reviews": {"default": {"description": "project desc"}}})
+        self.failure(
+            self.invoke("--user-config-dir", self.user_dir, "--project-config-dir", self.project_dir, "validate"),
+            1,
+            "user",
+            self.user_config,
+            "$.slots.plan",
+            "missing or disabled",
         )
 
 

@@ -26,18 +26,18 @@ disable-model-invocation: true
 | 槽位 | 剧本或技能中的用途 |
 |---|---|
 | `recon` | `scout` 本地与远端严格只读取证与诊断（禁任何本地/远端写文件、`/tmp` 脚本、编译或状态变更） |
-| `plan` | `plan` 设计与规划 |
+| `plan` | `plan` 设计与规划（支持单个只读 `roles.*` 或多成员 `reviews.*`） |
 | `implement` | `worker` 覆盖所有改变本地或远端状态的任务（含代码修改、非只读诊断/压测、远端/`/tmp` 脚本等） |
 | `monitor` | `monitor`，多路并发写或长耗时多阶段接力时按需启用；启用时必须显式传解析出的 `native.model`（不继承主模型），若槽位为 `null` 则不启用 |
-| `review` | 常规 Review Gate 和 PR 的独立 `reviewer` |
-| `interrogate` | 对抗审查的 `reviewer` |
-| `council` | 显式 [`council`](../council/SKILL.md) 的异构 `reviewer` |
+| `review` | 常规 Review Gate 和 PR 的独立 `reviewer`（支持单个只读 `roles.*` 或 `reviews.*`） |
+| `interrogate` | 对抗审查的 `reviewer`（支持单个只读 `roles.*` 或 `reviews.*`） |
+| `council` | 显式 [`council`](../council/SKILL.md) 的异构 `reviewer`（支持单个只读 `roles.*` 或 `reviews.*`） |
 
 用户可在 `roles.json` 增加、移除或覆盖角色，移除后同步调整引用。自定义角色 ID 可直接通过 `role <id>` 解析并派发。用户显式指定某种外部 CLI 审查（如 `codex`、`pi`、`omp`、`claude`）时，不再通过固定槽位，而是直接按 `resolve-roles.sh role <id>` 或自定义 `review <id>` 解析派发。
 
 - 按解析结果中的 `mode`（`"native"` | `"cli"`）、`readonly`、`workspace` 派发，并发写优先用已配置的 `concurrentWorkspace`，只用 `share` / `branch` 隔离写入。Native 派发显式传 `native.model`。CLI 派发按 `CLI_PROFILE`（`default` | `rework` | `fallback`）显式传生效 profile 的 `outerModel` 作为薄 Swarm 外层模型；未覆写时沿用基础 `cli.outerModel`（内置角色用 `gemini-3.8-flash-medium`）。切换 profile 时同步调整外层模型。外层调用 `<PLUGIN_ROOT>/scripts/run-cli.sh --profile <profile>` 驱动内层 CLI（如 `pi-rpc-ctl.sh` 常驻 daemon CLI，详见 [`../pi-rpc/SKILL.md`](../pi-rpc/SKILL.md)），runner 和外层均不得自行重试或切换 profile。型号不可用时先用 `swarm{action:"models"}` 核对并报告，低配额按第五节切换。成员名使用小写 `[a-z0-9_-]`，最长 24 字符。
 - Brief 开头附非空的 `promptPath` 绝对路径，并要求成员先读该文件。写明 `执行模式: CLI` 或 `执行模式: Native`。`recon`（`scout`）仅限本地与远端均严格只读的侦察、取证与纯只读复现；所有会改变本地或远端状态的任务（包括非只读诊断/压测、在 `/tmp` 或远端写一次性脚本/preload、临时实验构建等，即使不修改本地仓库代码）均须按 `implement`（`worker`）生效模式派发，并在 brief 中明确远端或 `/tmp` 授权范围。若要求本地仓库零改动，可在 `--baseline-json` 中传入 `allowedPaths: []`，`run_cli.py` 会将任何本地仓库变动判为越界（`outOfScopeFiles`）以确保本地仓库零改动。CLI 模式另填 `ROLE_ID`、`PLUGIN_ROOT` 和可选的 `CLI_PROFILE: <profile>`（省略时为 `default`），返工复用热会话时附上一轮返回的 `SESSION_ID: <id>`（新独立任务省略或传 `--new-session`），写入任务附 `--baseline-json`（仅允许 `gitCleanHead`、`fileSha1`、`plannedNew`、`allowedPaths` 四个键，未知键会被 `run-cli.sh` 以退出码 `2` 拒绝）及可选 `--add-dir` / `--timeout`，外层隔离写先 `pwd` 取 `--cwd`。
-- 解析结果的 `requiresCliPreflight` 为真时，在派发前对每个实际使用的 CLI 角色（`cliRoles`）或审查组执行只读预检：运行 `<PLUGIN_ROOT>/scripts/preflight-cli.sh --cwd '<WORKDIR>' (--role <ROLE_ID> | --review <REVIEW_ID> | --all) [--profile <profile>]`。`--profile` 支持 `default`（缺省）、`rework`、`fallback`、`all`；`--review` 必须传 `slot` 解析出的 `review.id`（不可直接传槽位名）。退出码语义：`0` 通过、`1` 预检或配置失败、`2` 参数错误或显式指定的角色未配置 fallback、`3` 缺失或已禁用、`127` 找不到可执行文件（生效 profile 的 `binary` 及 `fallbackBinaries`）。显式使用 `--role <ROLE_ID> --profile fallback` 时，若该角色未配置 `cli.fallback`，退出 `2`。批量使用 `--review <REVIEW_ID>` 或 `--all` 搭配 `--profile fallback` 时，只预检目标范围内已配置 `cli.fallback` 的 CLI 角色，跳过未配置的角色；若没有符合条件的角色，输出跳过提示并退出 `0`。同会话按 `(ROLE_ID, profile)` 缓存通过结果，切到未检组合、报错或环境变化时重检。跳过的角色不得记入 `(ROLE_ID, fallback)` 预检通过缓存。
+- 解析结果的 `requiresCliPreflight` 为真时，在派发前对每个实际使用的 CLI 角色（`cliRoles`）或审查组执行只读预检：运行 `<PLUGIN_ROOT>/scripts/preflight-cli.sh --cwd '<WORKDIR>' (--role <ROLE_ID> | --review <REVIEW_ID> | --all) [--profile <profile>]`。`--profile` 支持 `default`（缺省）、`rework`、`fallback`、`all`；按 `slot` 返回的 `kind` 分支预检：`kind == "role"` 时传 `--role <role.id>`，`kind == "review"` 时传 `--review <review.id>`（均不可直接传槽位名）。退出码语义：`0` 通过、`1` 预检或配置失败、`2` 参数错误或显式指定的角色未配置 fallback、`3` 缺失或已禁用、`127` 找不到可执行文件（生效 profile 的 `binary` 及 `fallbackBinaries`）。显式使用 `--role <ROLE_ID> --profile fallback` 时，若该角色未配置 `cli.fallback`，退出 `2`。批量使用 `--review <REVIEW_ID>` 或 `--all` 搭配 `--profile fallback` 时，只预检目标范围内已配置 `cli.fallback` 的 CLI 角色，跳过未配置的角色；若没有符合条件的角色，输出跳过提示并退出 `0`。同会话按 `(ROLE_ID, profile)` 缓存通过结果，切到未检组合、报错或环境变化时重检。跳过的角色不得记入 `(ROLE_ID, fallback)` 预检通过缓存。
 - 预检失败先报告具体缺项与退出码，再按顺序处理：① 已配置 `cli.fallback`、当前未在用 `fallback`，且用户未锁定主工具/主模型时，先运行 `<PLUGIN_ROOT>/scripts/preflight-cli.sh --cwd '<WORKDIR>' --role <ROLE_ID> --profile fallback`；通过后在 brief 指定 `CLI_PROFILE: fallback`，让 runner 用 `--profile fallback`，并按生效的 `outerModel` 切换外层模型。② 没有可用的 CLI fallback 时，仅当 `cli.fallbackToNativeOnPreflightFail` 为真、有 `native` 配置且用户未锁定 CLI 执行模式时才改走 Native。审查回退均须满足第四、五节的提供商约束；无可用回退时停止派发该角色并报告，显式指定的 CLI 审查或 `council` 缺少所需成员时停止该轮派发。显式选择 Native 时免外部 CLI 预检。
 
 ## 三、并行协作、轻量基线与自包含 Brief
@@ -51,8 +51,8 @@ disable-model-invocation: true
 
 ## 四、审查门禁、验收、逐块回退、独占提交与清理
 
-- **Review Gate** 派发前判定，验收发现风险可补派。局部、常规或有自动化测试／构建兜底的改动默认不审。高风险、复杂、涉及核心逻辑或接口、安全、并发、迁移、需验证的行为缺少自动验证，或用户要求时，按 `slots.review` 并行派独立只读成员交叉核验。用户显式指定某种外部 CLI 审查时按 `resolve-roles.sh role <id>` 或自定义 `review <id>` 解析派发，显式 `council` 时用 `slots.council`，对抗审查用 `slots.interrogate`。用户显式锁定单一路审查时仅派该路，并在缺少异构覆盖时标 `未审完:`。所有审查均重点防范无运行时证据的防御兜底（多余空值检查、异常吞咽、假想分支、过度包装）。实现与审查均只向 `@coordinator [done]` 交接。
-- 按槽位关联的 `reviews.*` 的 `members` 派发，使用解析后的 `memberRoles`。按 `requireDistinctProviders` 和 `minDistinctProviders` 核对实际审查的提供商覆盖，CLI 成员以结果摘要中的生效 `provider` 为准，回退受 `allowSameProviderFallback` 约束。出现缺家或未审完时分别按 `onMissingProvider` 和 `onIncomplete` 处理（见第五节）。复审遵守 `maxRounds` 及下述返工限制。
+- **Review Gate** 派发前判定，验收发现风险可补派。局部、常规或有自动化测试／构建兜底的改动默认不审。高风险、复杂、涉及核心逻辑或接口、安全、并发、迁移、需验证的行为缺少自动验证，或用户要求时，按 `slots.review` 并行派独立只读成员交叉核验（`slots.plan` 同理支持 `kind == "role"` 单角色或 `kind == "review"` 多成员设计组）。用户显式指定某种外部 CLI 审查时按 `resolve-roles.sh role <id>` 或自定义 `review <id>` 解析派发，显式 `council` 时用 `slots.council`，对抗审查用 `slots.interrogate`。用户显式锁定单一路审查或槽位解析为 `kind == "role"` 时，仅派该单只读角色；若场景要求异构覆盖，须标 `未审完:`（或按第五节阻断）。所有审查均重点防范无运行时证据的防御兜底（多余空值检查、异常吞咽、假想分支、过度包装）。实现与审查均只向 `@coordinator [done]` 交接。
+- 当 `slot` 返回 `kind == "review"` 时，按 `reviews.*` 的 `members` 与解析后的 `memberRoles` 派发，按 `requireDistinctProviders` 和 `minDistinctProviders` 核对实际审查的提供商覆盖，CLI 成员以结果摘要中的生效 `provider` 为准，回退受 `allowSameProviderFallback` 约束；出现缺家或未审完时分别按 `onMissingProvider` 和 `onIncomplete` 处理（见第五节），复审遵守 `maxRounds` 及下述返工限制。当 `slot` 返回 `kind == "role"` 时，无 `review.memberRoles` / `review.onIncomplete`，直接按单个只读 `role` 派发。
 - 区分「已返回／待验收」「未通过」「已完成」。核验实际 diff、指定命令真实退出码与输出或人工证据。并发写先合入主工作区再复验总 diff，按需派审。**Gemini 防御性复核门禁**：Coordinator 汇总审查时必须逐条判断**是否值得做**；尤其对任一审查方（含经 `pi-rpc` daemon CLI 或外部 CLI 运行的 GPT 审查方，如 `gpt-6.2-astra`），因 GPT 审查方防御倾向强，其提出的每一条阻塞项或建议项在进入返工前，**必须由 Gemini（Coordinator，必要时结合 `reviewer-gemini`）做反过度防御判断与「是否值得做」裁决**——逐条核验真实运行时触发路径、实际风险收益与新增复杂度/维护成本；对假想边界、无实证空值/兜底保护、过度包装或低 ROI 项直接驳回并记录理由，禁止原样照单派返工。公共接口或行为边界有分歧时交用户拍板。只派 `worker` 修复经裁决有实证且值得做的阻塞项，解决后复验。
 - 越界先问理由，按基线逐块回退，禁整文件回退。归属不清则保留并请用户决定。回退后复核改动并重跑验证。
 - 非审查收口返工（如同因卡死或未推进）确认停写后，单任务最多重试 1 次，仍失败即停止并上报。非 `council`/`polish` 审查已有实证推进、只剩经裁决值得修的独立审查局部阻塞项时，单任务另给最多 1 次审查收口返工，不占前述重试额度。收口后仍有任意阻塞项、未推进或复验失败即停止并上报。显式 `council` 或 `polish` 多轮闭环按各自技能（[`../council/SKILL.md`](../council/SKILL.md)、[`../polish/SKILL.md`](../polish/SKILL.md)）的轮次上限执行，其间未推进或复验失败仍受前述非审查返工 1 次上限约束。两类额度均为单任务累计上限，互不挪用，错误变化、新增阻塞项、刷新基线或切换模型均不重置额度。返工 brief 带当前有效基线。

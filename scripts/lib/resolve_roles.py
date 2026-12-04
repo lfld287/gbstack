@@ -15,6 +15,15 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 LAYERS = ("default", "user", "project")
 ROLE_SLOTS = ("recon", "plan", "implement", "monitor")
 REVIEW_SLOTS = ("review", "interrogate", "council")
+SLOT_POLICIES = {
+    "recon": (("roles",), True),
+    "plan": (("roles", "reviews"), True),
+    "implement": (("roles",), False),
+    "monitor": (("roles",), False),
+    "review": (("roles", "reviews"), True),
+    "interrogate": (("roles", "reviews"), True),
+    "council": (("roles", "reviews"), True),
+}
 ROLE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
 NATIVE_FALLBACK_FLAGS = ("fallbackToNativeOnPreflightFail", "fallbackToNativeOnTransientFailure")
 CLI_VARIANTS = ("rework", "fallback")
@@ -30,7 +39,7 @@ CLI_VARIANT_FIELDS = (
 CLI_PREFLIGHT_FIELDS = ("command", "outputContains", "env", "timeoutSeconds")
 FIELDS = {
     (): ("schemaVersion", "roles", "reviews", "slots"),
-    ("slots",): ROLE_SLOTS + REVIEW_SLOTS,
+    ("slots",): tuple(SLOT_POLICIES),
     ("roles", "*"): (
         "description", "prompt", "skill", "readonly", "workspace", "concurrentWorkspace",
         "mode", "native", "cli",
@@ -686,20 +695,52 @@ class Resolver:
             memberRoles=list(member_roles.values()),
         )
 
+    def _slot_matches(self, slot, target):
+        registries, _ = SLOT_POLICIES[slot]
+        registry_map = {"roles": self.roles, "reviews": self.reviews}
+        return [
+            (registry, registry_map[registry][target])
+            for registry in registries
+            if target in registry_map[registry]
+        ]
+
+    def resolve_slot(self, name):
+        if name not in SLOT_POLICIES:
+            return None
+        target = self.slots.get(name)
+        if target is None:
+            return None
+        matches = self._slot_matches(name, target)
+        if len(matches) != 1:
+            return None
+        registry, entry = matches[0]
+        kind = "role" if registry == "roles" else "review"
+        return {"slot": name, "kind": kind, "target": target, kind: entry}
+
     def validate_slots(self):
-        for slot in (*ROLE_SLOTS, *REVIEW_SLOTS):
+        for slot, (registries, require_readonly) in SLOT_POLICIES.items():
             path = ("slots", slot)
             if slot not in self.slots:
                 self.invalid(path, "missing slot")
             target = self.expect(self.slots, ("slots",), slot, str, optional=True)
             if target is None:
                 continue
-            registry = "roles" if slot in ROLE_SLOTS else "reviews"
-            entries = self.roles if registry == "roles" else self.reviews
-            if target not in entries:
-                source = self.latest_source(path, (registry, target))
+            matches = self._slot_matches(slot, target)
+            if len(matches) > 1:
+                source = self.latest_source(path, *((registry, target) for registry in registries))
+                self.invalid(
+                    path,
+                    f"ambiguous target {target!r}: exists in both roles and reviews",
+                    source,
+                )
+            if not matches:
+                source = self.latest_source(
+                    path,
+                    *((registry, target) for registry in registries if (registry, target) in self.origins),
+                )
                 self.invalid(path, f"target {target!r} is missing or disabled", source)
-            if slot in ("recon", "plan") and not self.roles[target]["readonly"]:
+            registry, entry = matches[0]
+            if registry == "roles" and require_readonly and not entry["readonly"]:
                 self.invalid(
                     path,
                     "slot requires a readonly role",
@@ -806,10 +847,7 @@ def main():
         else:
             name = args.name
             if command == "slot":
-                target = resolver.slots.get(name)
-                kind = "role" if name in ROLE_SLOTS else "review"
-                registry = resolver.roles if kind == "role" else resolver.reviews
-                result = None if target is None else {"slot": name, "kind": kind, "target": target, kind: registry[target]}
+                result = resolver.resolve_slot(name)
             else:
                 registry = resolver.roles if command == "role" else resolver.reviews
                 result = registry.get(name)
