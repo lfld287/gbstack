@@ -40,11 +40,12 @@ disable-model-invocation: true
 - 解析结果的 `requiresCliPreflight` 为真时，在派发前对每个实际使用的 CLI 角色（`cliRoles`）或审查组执行只读预检：运行 `<PLUGIN_ROOT>/scripts/preflight-cli.sh --cwd '<WORKDIR>' (--role <ROLE_ID> | --review <REVIEW_ID> | --all) [--profile <profile>]`。`--profile` 支持 `default`（缺省）、`rework`、`fallback`、`all`；按 `slot` 返回的 `kind` 分支预检：`kind == "role"` 时传 `--role <role.id>`，`kind == "review"` 时传 `--review <review.id>`（均不可直接传槽位名）。退出码语义：`0` 通过、`1` 预检或配置失败、`2` 参数错误或显式指定的角色未配置 fallback、`3` 缺失或已禁用、`127` 找不到可执行文件（生效 profile 的 `binary` 及 `fallbackBinaries`）。显式使用 `--role <ROLE_ID> --profile fallback` 时，若该角色未配置 `cli.fallback`，退出 `2`。批量使用 `--review <REVIEW_ID>` 或 `--all` 搭配 `--profile fallback` 时，只预检目标范围内已配置 `cli.fallback` 的 CLI 角色，跳过未配置的角色；若没有符合条件的角色，输出跳过提示并退出 `0`。同会话按 `(ROLE_ID, profile)` 缓存通过结果，切到未检组合、报错或环境变化时重检。跳过的角色不得记入 `(ROLE_ID, fallback)` 预检通过缓存。
 - 预检失败先报告具体缺项与退出码，再按顺序处理：① 已配置 `cli.fallback`、当前未在用 `fallback`，且用户未锁定主工具/主模型时，先运行 `<PLUGIN_ROOT>/scripts/preflight-cli.sh --cwd '<WORKDIR>' --role <ROLE_ID> --profile fallback`；通过后在 brief 指定 `CLI_PROFILE: fallback`，让 runner 用 `--profile fallback`，并按生效的 `outerModel` 切换外层模型。② 没有可用的 CLI fallback 时，仅当 `cli.fallbackToNativeOnPreflightFail` 为真、有 `native` 配置且用户未锁定 CLI 执行模式时才改走 Native。审查回退均须满足第四、五节的提供商约束；无可用回退时停止派发该角色并报告，显式指定的 CLI 审查或 `council` 缺少所需成员时停止该轮派发。显式选择 Native 时免外部 CLI 预检。
 
-## 三、并行协作、轻量基线与自包含 Brief
+## 三、拆步派发、并行协作、轻量基线与自包含 Brief
 
 - 开局用 `swarm{action:"title"}` 命名；若环境提供 `swarm_pane`，则其与 `narrator` 互斥；若 `swarm{action:"add"}` 返回 `open_board`，首轮回复末行原样贴出最新 `open_board`。
-- 若环境提供 `update_steps` 且任务为明确的多步骤流程（通常 3–12 步，如侦察/设计/实现/验证/审查/提交），Coordinator 在开局与首个工具调用并行调用 `update_steps` 展示实时进度；纯问答、1–2 步简单请求或尚无法拆步的开放探索可跳过，不凑数。随阶段推进、重规划、并行派发（可同标多个 `in_progress`）或返工验收同步更新清单；仅在取得实证或完成验收后标为 `done`。该清单由 Coordinator 维护、面向主对话界面，与 `swarm_pane`（`plan.json`）概览及文本汇报互补、不互斥。
-- 同阶段无依赖任务同轮并行 `add`，有依赖等上游，同文件禁并发写。首轮 `add` 后结束本轮等待 `@coordinator` 唤醒，后续轮次用 `swarm_wait{since}` 等待，禁轮询。用 `#seq` 引用前文，需唤醒才用 `@name`。
+- **先拆后派与 ~400 行软上限**：非微小任务（> 1–2 文件或预计 > ~400 行）须先由 `plan` 或 Coordinator 按文件、模块或职责等可独立验收的语义边界拆为有序切片，严禁整块丢给单个 `worker`（1–2 文件且 <= ~400 行无需强拆）；禁跨函数/符号硬切。单 `worker` 单次改动控制在**约 400 行以内**（软上限，可略浮动）；单文件超限优先纵向分步串行。仅当拆分致中间态无法编译/验证（原子迁移/重构）或主体为批量重命名、纯删除、锁/生成/快照文件时允许不强拆/超限，须在方案或 brief 写明理由。
+- 若环境提供 `update_steps` 且为多步任务（3–12 步，如侦察/设计/切片实现/验证/审查/提交），Coordinator 开局并行调用（纯问答、1–2 步或未定探索可跳过）。未知细节时先列粗粒度阶段；一旦 `plan`、Coordinator 或 `polish`/`council` 裁决拆出具体切片，立即逐项标出（禁把多切片压成单个「实现」/「修复」），并行切片可同标 `in_progress`，获实证或验收后标 `done`。超 12 步上限时先压缩外围步骤；仍超则展开当前阶段/批具体切片，将已完结或未开始部分折叠为 1 条，总数始终 `<= 12`。该清单与 `swarm_pane`（`plan.json`）互补。
+- 同波次无依赖且无同文件重叠的切片可同轮并行 `add`（隔离写用 `share`/`branch`，合入后复验总 diff）；有依赖或同文件切片严格串行，验收并刷新基线后再派下一步，同文件禁并发写。首轮 `add` 后等 `@coordinator` 唤醒，后续用 `swarm_wait{since}`，禁轮询。`#seq` 引用前文，需唤醒才 `@name`。
 - Brief 自包含最新需求、验收标准、允许与禁止路径、关键事实、绝对工作区路径与 `cwd`、交付物、指定验证命令或人工判据、默认 10 分钟软期限。
 - Brief 写明审查判定、统一向 `@coordinator [done]` 交接、禁二次派活、禁 Git 提交推送、禁顺手重构。额外改动须先报理由获批。
 - 干净 Git 用 `GIT_OPTIONAL_LOCKS=0 git status --porcelain` 成功且输出为空、`GIT_OPTIONAL_LOCKS=0 git rev-parse HEAD` 的完整 SHA 和允许路径作为 HEAD 中可读已跟踪文件的基线。可自行采集，无需单派 `scout`。
