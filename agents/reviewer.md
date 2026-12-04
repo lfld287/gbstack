@@ -32,13 +32,13 @@ printf '%s\n' '<SELF_CONTAINED_REVIEW_PROMPT>' |
 ```
 
 - Use `WaitMsBeforeAsync: 500`. If backgrounded, end the turn and await completion notification without polling `manage_task` or calling `swarm_wait`.
-- `run-cli.sh` checks `readonly` tampering and empty output automatically, printing `--- GBSTACK_CLI_RESULT_JSON ---` followed by a single-line JSON summary (`role`, `binary`, `profile`, `effectiveProfile`, `provider`, `exitCode`, `timedOut`, `durationMs`, `emptyOutput`, `readonlyViolation`, `workdir`, `changedFiles`, `outOfScopeFiles`).
+- `run-cli.sh` relies on the inner CLI's read-only tool/sandbox restrictions and checks empty output automatically, printing `--- GBSTACK_CLI_RESULT_JSON ---` followed by a single-line JSON summary (`role`, `binary`, `profile`, `effectiveProfile`, `provider`, `exitCode`, `timedOut`, `durationMs`, `emptyOutput`, `workdir`).
 - If `stderr` outputs `[pi-rpc] session_id=...`, include that `session_id` in your `@coordinator [done]` report so follow-up review rounds can reuse the hot session.
-- On failure (any non-zero exit), timeout, empty output, or a read-only violation, MUST mark `未审完:` and report the exit code, output, and verbatim `GBSTACK_CLI_RESULT_JSON` (if emitted), including `profile`, `effectiveProfile`, and `provider`. Never retry or silently switch profiles, including to `--profile fallback`; only the Coordinator can authorize a retry or profile change.
+- On failure (any non-zero exit), timeout, or empty output, MUST mark `未审完:` and report the exit code, output, and verbatim `GBSTACK_CLI_RESULT_JSON` (if emitted), including `profile`, `effectiveProfile`, and `provider`. Never retry or silently switch profiles, including to `--profile fallback`; only the Coordinator can authorize a retry or profile change.
 
 ## Output
 
 - Use `阻塞:` for required fixes with evidence of failure, regression, or scope violation and benefits that outweigh added cost. Use `建议:` for optional improvements with concrete benefits and `覆盖缺口:` for missing tests. Omit changes that are not worth making and overdefensive suggestions without runtime evidence, or explicitly advise against them.
 - Use `无阻塞问题` only when the entire scope was reviewed and no blocking findings remain.
-- Use `未审完:` for incomplete review and list missing evidence, unreviewed scope, and reasons. Empty CLI output (exit code `5`) or readonly violation (exit code `4`) counts as incomplete.
+- Use `未审完:` for incomplete review and list missing evidence, unreviewed scope, and reasons. Empty CLI output (exit code `5`) counts as incomplete.
 - An explicit brief format overrides the default. Preserve incomplete-review status and evidence.

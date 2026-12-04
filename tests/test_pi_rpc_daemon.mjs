@@ -392,34 +392,36 @@ test('writable cwd mutex, idle writable auto new_session ID rotation, --session-
   assert.notEqual(pid2, pid1, 'changing model on idle writable session must respawn pi');
 });
 
-test('4-key baseline, readonly violation (exit 4), text output format, and invalid baseline (exit 2)', async (t) => {
+test('3-key baseline, allowedPaths rejection (exit 2), --readonly --tools flag, and text output format', async (t) => {
   const tmp = makeTempDir();
   const sockPath = path.join(tmp, 'sock', 'daemon.sock');
   const workdir = path.join(tmp, 'repo');
+  const argsLog = path.join(tmp, 'fake-pi-args.jsonl');
   mkdirSync(workdir);
   const head = initGitRepo(workdir);
   const readmeSha1 = createHash('sha1').update(readFileSync(path.join(workdir, 'README.md'))).digest('hex');
   const fakePi = createFakePiStub(tmp);
-  const env = { GBSTACK_PI_RPC_SOCK: sockPath, GBSTACK_PI_BIN: fakePi };
+  const env = { GBSTACK_PI_RPC_SOCK: sockPath, GBSTACK_PI_BIN: fakePi, FAKE_PI_ARGS_LOG: argsLog };
 
   t.after(async () => {
     await stopDaemonQuiet(env);
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  // Unknown baseline key -> exit 2
-  const rBadKey = await runCtl(
-    ['run', '--cwd', workdir, '--baseline-json', JSON.stringify({ extraKey: 1 })],
-    { input: 'hi', env }
-  );
-  assert.equal(rBadKey.code, 2);
+  // Unknown baseline key (including removed allowedPaths) -> exit 2
+  for (const badBaseline of [{ extraKey: 1 }, { allowedPaths: ['.'] }]) {
+    const rBadKey = await runCtl(
+      ['run', '--cwd', workdir, '--baseline-json', JSON.stringify(badBaseline)],
+      { input: 'hi', env }
+    );
+    assert.equal(rBadKey.code, 2);
+  }
 
-  // Valid 4-key baseline + text mode
+  // Valid 3-key baseline + text mode
   const baseline = {
     gitCleanHead: head,
     fileSha1: { 'README.md': readmeSha1 },
     plannedNew: ['new_file.txt'],
-    allowedPaths: ['.'],
   };
   const rText = await runCtl(
     ['run', '--cwd', workdir, '--baseline-json', JSON.stringify(baseline)],
@@ -429,15 +431,68 @@ test('4-key baseline, readonly violation (exit 4), text output format, and inval
   assert.match(rText.stdout.trim(), /^pid=\d+ turn=1 thinking=medium$/);
   assert.match(rText.stderr, /^\[pi-rpc\] session_id=pi-[0-9a-f]+ status=done duration_ms=\d+ tools=1/);
 
-  // Readonly violation -> exit 4
+  // --readonly passes --tools read,grep,find,ls, exits 0, and omits snapshot fields
   const rReadonly = await runCtl(['run', '--cwd', workdir, '--readonly', '--json'], {
-    input: 'MODIFY_FILE:README.md',
+    input: 'readonly-check',
     env,
   });
-  assert.equal(rReadonly.code, 4);
+  assert.equal(rReadonly.code, 0, rReadonly.stderr);
   const pReadonly = JSON.parse(rReadonly.stdout);
-  assert.equal(pReadonly.readonly_violation, true);
-  assert.deepEqual(pReadonly.changed_files, ['README.md']);
+  assert.equal(pReadonly.status, 'done');
+  assert.equal('readonly_violation' in pReadonly, false);
+  assert.equal('changed_files' in pReadonly, false);
+  assert.equal('out_of_scope_files' in pReadonly, false);
+
+  const spawnedEntries = readFileSync(argsLog, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const readonlySpawn = spawnedEntries.find((entry) => entry.args.includes('--tools'));
+  assert.ok(readonlySpawn, 'expected a spawned pi process with --tools');
+  const toolsIdx = readonlySpawn.args.indexOf('--tools');
+  assert.equal(readonlySpawn.args[toolsIdx + 1], 'read,grep,find,ls');
+});
+
+test('--readonly runs normally in workspace with target/debug/deps/huge.rcgu.o and omits snapshot fields', async (t) => {
+  const tmp = makeTempDir();
+  const sockPath = path.join(tmp, 'sock', 'daemon.sock');
+  const workdir = path.join(tmp, 'rust-repo');
+  const depsDir = path.join(workdir, 'target', 'debug', 'deps');
+  mkdirSync(depsDir, { recursive: true });
+  const artifact = path.join(depsDir, 'huge.rcgu.o');
+  writeFileSync(artifact, 'compiled-object-bytes\n');
+  chmodSync(artifact, 0o000);
+  const fakePi = createFakePiStub(tmp);
+  const env = { GBSTACK_PI_RPC_SOCK: sockPath, GBSTACK_PI_BIN: fakePi };
+
+  t.after(async () => {
+    try {
+      chmodSync(artifact, 0o600);
+    } catch {
+      // ignore
+    }
+    await stopDaemonQuiet(env);
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  // Non-Git workspace with unreadable target/debug/deps/huge.rcgu.o
+  const rNonGit = await runCtl(['run', '--cwd', workdir, '--readonly', '--json'], { input: 'review non-git', env });
+  assert.equal(rNonGit.code, 0, rNonGit.stderr);
+  const pNonGit = JSON.parse(rNonGit.stdout);
+  assert.equal(pNonGit.status, 'done');
+  assert.equal('changed_files' in pNonGit, false);
+  assert.equal('out_of_scope_files' in pNonGit, false);
+  assert.equal('readonly_violation' in pNonGit, false);
+
+  // Unignored Git workspace with unreadable target/debug/deps/huge.rcgu.o
+  initGitRepo(workdir);
+  const rGit = await runCtl(['run', '--cwd', workdir, '--readonly', '--json'], { input: 'review git', env });
+  assert.equal(rGit.code, 0, rGit.stderr);
+  const pGit = JSON.parse(rGit.stdout);
+  assert.equal(pGit.status, 'done');
+  assert.equal('changed_files' in pGit, false);
+  assert.equal('out_of_scope_files' in pGit, false);
+  assert.equal('readonly_violation' in pGit, false);
 });
 
 test('CLI SIGTERM and SIGKILL disconnect both trigger daemon abort without late writes', async (t) => {

@@ -310,16 +310,18 @@ class CliRunnerTest(unittest.TestCase):
             "binary": str(primary), "args": [], "timeoutSeconds": 1,
             "fallback": {"binary": str(fallback)},
         }}}})
-        for action, status, changed in [("fail", 1, []), ("timeout", 124, []), ("partial", 1, ["partial.txt"])]:
+        for action, status in [("fail", 1), ("timeout", 124), ("partial", 1)]:
             with self.subTest(action=action):
                 result = self.run_runner("--role", "worker", "--cwd", self.workdir, env=dict(self.env, ACTION=action))
                 self.assertEqual(result.returncode, status, result.stderr)
                 _, payload = self.parse_runner_output(result.stdout)
                 self.assertEqual(payload["exitCode"], status)
-                self.assertEqual(payload["changedFiles"], changed)
+                for removed_key in ("changedFiles", "outOfScopeFiles", "readonlyViolation"):
+                    self.assertNotIn(removed_key, payload)
                 self.assertEqual((payload["profile"], payload["effectiveProfile"], payload["provider"]),
                                  ("default", "default", "openai"))
                 self.assertFalse(fallback_calls.exists())
+        self.assertTrue((self.workdir / "partial.txt").is_file())
 
     def test_preflight_profiles_default_rework_fallback_and_all(self):
         calls = self.base / "preflight-calls"
@@ -524,38 +526,32 @@ class CliRunnerTest(unittest.TestCase):
         self.assertFalse(marker_file.exists())
         dangling.unlink()
 
-        # Matching baseline runs stub
+        # Matching 3-key baseline runs stub
         r5 = self.run_runner(
             "--role", "worker", "--cwd", self.workdir,
             "--baseline-json", json.dumps({
                 "gitCleanHead": head,
                 "fileSha1": {"a.txt": a_sha1},
                 "plannedNew": ["new.txt"],
-                "allowedPaths": ["a.txt", "new.txt"],
             }),
         )
         self.assertEqual(r5.returncode, 0, r5.stderr)
         self.assertTrue(marker_file.exists())
 
-    def test_readonly_violation_exit_4_and_empty_output_exit_5(self):
+    def test_readonly_empty_output_exit_5_and_no_snapshot_fields(self):
         self.init_git_repo()
         self.write(self.workdir / ".gitignore", ".agents/\n")
         self.commit_file(".gitignore", ".agents/\n")
         self.commit_file("keep.txt", "original\n")
 
-        # Readonly violation -> exit 4
-        self.make_executable(
-            self.bin / "codex",
-            "#!/bin/bash\n"
-            "printf 'tamper\\n' >> keep.txt\n"
-            "printf 'review done\\n'\n",
-        )
-        violation = self.run_runner("--role", "reviewer-codex", "--cwd", self.workdir)
-        self.assertEqual(violation.returncode, 4, (violation.stdout, violation.stderr))
-        _, payload = self.parse_runner_output(violation.stdout)
-        self.assertTrue(payload["readonlyViolation"])
-        self.assertEqual(payload["changedFiles"], ["keep.txt"])
-        self.write(self.workdir / "keep.txt", "original\n")
+        # Readonly + exit 0 + non-empty output -> exit 0 without snapshot fields
+        self.make_executable(self.bin / "codex", "#!/bin/bash\nprintf 'review done\\n'\n")
+        ok = self.run_runner("--role", "reviewer-codex", "--cwd", self.workdir)
+        self.assertEqual(ok.returncode, 0, (ok.stdout, ok.stderr))
+        _, ok_payload = self.parse_runner_output(ok.stdout)
+        self.assertFalse(ok_payload["emptyOutput"])
+        for removed_key in ("readonlyViolation", "changedFiles", "outOfScopeFiles"):
+            self.assertNotIn(removed_key, ok_payload)
 
         # Readonly + exit 0 + empty output -> exit 5
         self.make_executable(self.bin / "codex", "#!/bin/bash\nprintf '   \\n'\n")
@@ -563,7 +559,8 @@ class CliRunnerTest(unittest.TestCase):
         self.assertEqual(empty.returncode, 5, (empty.stdout, empty.stderr))
         _, empty_payload = self.parse_runner_output(empty.stdout)
         self.assertTrue(empty_payload["emptyOutput"])
-        self.assertFalse(empty_payload["readonlyViolation"])
+        for removed_key in ("readonlyViolation", "changedFiles", "outOfScopeFiles"):
+            self.assertNotIn(removed_key, empty_payload)
 
         # Readonly + non-zero exit + empty output -> exit 1 (real exitCode in JSON)
         self.make_executable(self.bin / "codex", "#!/bin/bash\nexit 9\n")
@@ -573,31 +570,60 @@ class CliRunnerTest(unittest.TestCase):
         self.assertEqual(nz_payload["exitCode"], 9)
         self.assertTrue(nz_payload["emptyOutput"])
 
-    def test_allowed_paths_out_of_scope_and_special_filenames(self):
-        self.init_git_repo()
-        self.write(self.workdir / ".gitignore", ".agents/\n")
-        self.commit_file(".gitignore", ".agents/\n")
-        self.commit_file("pre dirty.txt", "v1\n")
-        # Already dirty before run; untouched during run -> must not appear in changedFiles
-        self.write(self.workdir / "pre dirty.txt", "v2\n")
+    def test_no_snapshot_scan_or_sha1_on_unignored_build_artifacts(self):
+        import io
+        from unittest import mock
 
-        self.make_executable(
-            self.bin / "codex",
-            "#!/usr/bin/env python3\n"
-            "from pathlib import Path\n"
-            "Path('src').mkdir(exist_ok=True)\n"
-            "Path('src/ok.py').write_text('x = 1\\n')\n"
-            "Path('bad file.txt').write_text('oops\\n')\n"
-            "print('updated files')\n",
-        )
-        res = self.run_runner(
-            "--role", "worker", "--cwd", self.workdir,
-            "--baseline-json", json.dumps({"allowedPaths": ["src"]}),
-        )
-        self.assertEqual(res.returncode, 0, res.stderr)
-        _, payload = self.parse_runner_output(res.stdout)
-        self.assertEqual(payload["changedFiles"], ["bad file.txt", "src/ok.py"])
-        self.assertEqual(payload["outOfScopeFiles"], ["bad file.txt"])
+        artifact = self.write(self.workdir / "target" / "debug" / "deps" / "huge.rcgu.o", "compiled-object-bytes\n")
+        artifact.chmod(0)
+        self.addCleanup(artifact.chmod, 0o600)
+        self.make_executable(self.bin / "codex", "#!/bin/bash\nprintf 'review ok\\n'\n")
+
+        prev_dont_write = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        lib_dir = str(ROOT / "scripts" / "lib")
+        added_path = lib_dir not in sys.path
+        if added_path:
+            sys.path.insert(0, lib_dir)
+        try:
+            import run_cli
+        finally:
+            if added_path:
+                sys.path.remove(lib_dir)
+            sys.dont_write_bytecode = prev_dont_write
+
+        def assert_no_scan_or_sha1():
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            stdin_buf = io.StringIO("review this repo\n")
+            with mock.patch.dict(os.environ, self.env, clear=True), \
+                 mock.patch.object(sys, "stdin", stdin_buf), \
+                 mock.patch.object(sys, "stdout", stdout_buf), \
+                 mock.patch.object(sys, "stderr", stderr_buf), \
+                 mock.patch.object(run_cli, "compute_sha1", side_effect=AssertionError("compute_sha1 must not be called")), \
+                 mock.patch.object(os, "walk", side_effect=AssertionError("os.walk must not be called")):
+                exit_code = run_cli.run_cli_command(["--role", "reviewer-codex", "--cwd", str(self.workdir)])
+            self.assertEqual(exit_code, 0, stderr_buf.getvalue())
+            _, mocked_payload = self.parse_runner_output(stdout_buf.getvalue())
+            for removed_key in ("readonlyViolation", "changedFiles", "outOfScopeFiles"):
+                self.assertNotIn(removed_key, mocked_payload)
+
+        # 1. Non-Git workspace containing unreadable target/debug/deps/huge.rcgu.o
+        non_git_res = self.run_runner("--role", "reviewer-codex", "--cwd", self.workdir)
+        self.assertEqual(non_git_res.returncode, 0, (non_git_res.stdout, non_git_res.stderr))
+        _, non_git_payload = self.parse_runner_output(non_git_res.stdout)
+        for removed_key in ("readonlyViolation", "changedFiles", "outOfScopeFiles"):
+            self.assertNotIn(removed_key, non_git_payload)
+        assert_no_scan_or_sha1()
+
+        # 2. Unignored Git workspace containing target/debug/deps/huge.rcgu.o
+        self.init_git_repo()
+        git_res = self.run_runner("--role", "reviewer-codex", "--cwd", self.workdir)
+        self.assertEqual(git_res.returncode, 0, (git_res.stdout, git_res.stderr))
+        _, git_payload = self.parse_runner_output(git_res.stdout)
+        for removed_key in ("readonlyViolation", "changedFiles", "outOfScopeFiles"):
+            self.assertNotIn(removed_key, git_payload)
+        assert_no_scan_or_sha1()
 
     def test_timeout_kills_process_group_without_orphans(self):
         pid_file = self.base / "grandchild.pid"
@@ -663,7 +689,7 @@ class CliRunnerTest(unittest.TestCase):
             self.assertEqual(no_py.returncode, 127)
             self.assertIn("python3", no_py.stderr)
 
-    def test_baseline_strict_keys_dot_allowed_paths_symlink_escape_and_unreadable(self):
+    def test_baseline_strict_keys_rejects_allowed_paths_symlink_escape_and_unreadable(self):
         marker_file = self.base / "stub_ran_strict"
         self.make_executable(
             self.bin / "codex",
@@ -682,14 +708,16 @@ class CliRunnerTest(unittest.TestCase):
         direct_link.symlink_to(self.write(self.workdir / "real.txt", "real\n"))
         real_sha1 = hashlib.sha1(b"real\n").hexdigest()
 
-        # Unknown key -> exit 2, stub not executed
-        r_unknown = self.run_runner(
-            "--role", "worker", "--cwd", self.workdir,
-            "--baseline-json", json.dumps({"head": "abc", "allowedPaths": ["."]}),
-        )
-        self.assertEqual(r_unknown.returncode, 2)
-        self.assertIn("unknown --baseline-json keys", r_unknown.stderr)
-        self.assertFalse(marker_file.exists())
+        # Unknown key (including removed allowedPaths) -> exit 2, stub not executed
+        for bad_obj in ({"head": "abc"}, {"allowedPaths": ["."]}):
+            with self.subTest(bad_obj=bad_obj):
+                r_unknown = self.run_runner(
+                    "--role", "worker", "--cwd", self.workdir,
+                    "--baseline-json", json.dumps(bad_obj),
+                )
+                self.assertEqual(r_unknown.returncode, 2)
+                self.assertIn("unknown --baseline-json keys", r_unknown.stderr)
+                self.assertFalse(marker_file.exists())
 
         # Intermediate symlink escape in fileSha1 -> exit 2, stub not executed
         r_sym_sha = self.run_runner(
@@ -735,100 +763,42 @@ class CliRunnerTest(unittest.TestCase):
         self.assertIn("cannot read", r_unreadable.stderr)
         self.assertFalse(marker_file.exists())
 
-        # allowedPaths: ["."] permits writes anywhere in workdir
-        r_allowed_dot = self.run_runner(
+        # Valid non-Git baseline (fileSha1 + plannedNew) runs stub -> exit 0
+        r_valid = self.run_runner(
             "--role", "worker", "--cwd", self.workdir,
-            "--baseline-json", json.dumps({"allowedPaths": ["."]}),
+            "--baseline-json", json.dumps({
+                "fileSha1": {"real.txt": real_sha1},
+                "plannedNew": ["sub/out.txt"],
+            }),
         )
-        self.assertEqual(r_allowed_dot.returncode, 0, r_allowed_dot.stderr)
+        self.assertEqual(r_valid.returncode, 0, r_valid.stderr)
         self.assertTrue(marker_file.exists())
-        _, payload = self.parse_runner_output(r_allowed_dot.stdout)
-        self.assertEqual(payload["changedFiles"], ["sub/out.txt"])
-        self.assertEqual(payload["outOfScopeFiles"], [])
+        _, payload = self.parse_runner_output(r_valid.stdout)
+        for removed_key in ("readonlyViolation", "changedFiles", "outOfScopeFiles"):
+            self.assertNotIn(removed_key, payload)
 
-    def test_non_git_readonly_violation_and_normal_write(self):
-        # Non-Git readonly violation -> exit 4
+    def test_non_git_baseline_git_clean_head_rejected_and_normal_write(self):
         self.write(self.workdir / "data.txt", "v1\n")
+        data_sha1 = hashlib.sha1(b"v1\n").hexdigest()
         self.make_executable(
             self.bin / "codex",
-            "#!/bin/bash\nprintf 'v2\\n' > data.txt\nprintf 'reviewed\\n'\n",
+            "#!/bin/bash\nprintf 'ok\\n' > created.txt\nprintf 'done\\n'\n",
         )
-        ro = self.run_runner("--role", "reviewer-codex", "--cwd", self.workdir)
-        self.assertEqual(ro.returncode, 4, (ro.stdout, ro.stderr))
-        _, ro_payload = self.parse_runner_output(ro.stdout)
-        self.assertTrue(ro_payload["readonlyViolation"])
-        self.assertEqual(ro_payload["changedFiles"], ["data.txt"])
+        bad_git_head = self.run_runner(
+            "--role", "worker", "--cwd", self.workdir,
+            "--baseline-json", json.dumps({"gitCleanHead": "0" * 40}),
+        )
+        self.assertEqual(bad_git_head.returncode, 2)
+        self.assertIn("requires a Git worktree", bad_git_head.stderr)
 
-        # Non-Git normal write -> exit 0, changedFiles + outOfScopeFiles reported
-        self.make_executable(
-            self.bin / "codex",
-            "#!/bin/bash\nprintf 'ok\\n' > allowed.txt\nprintf 'bad\\n' > extra.txt\nprintf 'done\\n'\n",
-        )
         rw = self.run_runner(
             "--role", "worker", "--cwd", self.workdir,
-            "--baseline-json", json.dumps({"allowedPaths": ["allowed.txt"]}),
+            "--baseline-json", json.dumps({"fileSha1": {"data.txt": data_sha1}, "plannedNew": ["created.txt"]}),
         )
         self.assertEqual(rw.returncode, 0, rw.stderr)
         _, rw_payload = self.parse_runner_output(rw.stdout)
-        self.assertEqual(rw_payload["changedFiles"], ["allowed.txt", "extra.txt"])
-        self.assertEqual(rw_payload["outOfScopeFiles"], ["extra.txt"])
-
-    def test_git_deleted_renamed_and_unauthorized_commit_detection(self):
-        self.init_git_repo()
-        self.write(self.workdir / ".gitignore", ".agents/\n")
-        self.commit_file(".gitignore", ".agents/\n")
-        self.commit_file("to_delete.txt", "bye\n")
-        self.commit_file("old_name.txt", "rename me\n")
-
-        # 1. Tracked file deletion + staged rename (R)
-        git_bin = shutil.which("git")
-        self.make_executable(
-            self.bin / "codex",
-            f"#!/bin/bash\nrm -f to_delete.txt\n{shlex.quote(git_bin)} mv old_name.txt new_name.txt\nprintf 'mutated\\n'\n",
-        )
-        res = self.run_runner(
-            "--role", "worker", "--cwd", self.workdir,
-            "--baseline-json", json.dumps({"allowedPaths": ["new_name.txt"]}),
-        )
-        self.assertEqual(res.returncode, 0, res.stderr)
-        _, payload = self.parse_runner_output(res.stdout)
-        self.assertEqual(payload["changedFiles"], ["new_name.txt", "old_name.txt", "to_delete.txt"])
-        self.assertEqual(payload["outOfScopeFiles"], ["old_name.txt", "to_delete.txt"])
-
-        # Commit those cleanly, then test unauthorized git commit (HEAD change) in readonly mode
-        subprocess.run([git_bin, "-C", str(self.workdir), "add", "-A"], check=True, capture_output=True)
-        subprocess.run([git_bin, "-C", str(self.workdir), "commit", "-m", "prep"], check=True, capture_output=True)
-        self.make_executable(
-            self.bin / "codex",
-            "#!/bin/bash\n"
-            "printf 'committed\\n' > committed.txt\n"
-            f"{shlex.quote(git_bin)} add committed.txt\n"
-            f"{shlex.quote(git_bin)} commit -m 'rogue' >/dev/null\n"
-            "printf 'looks clean\\n'\n",
-        )
-        ro_commit = self.run_runner("--role", "reviewer-codex", "--cwd", self.workdir)
-        self.assertEqual(ro_commit.returncode, 4, (ro_commit.stdout, ro_commit.stderr))
-        _, commit_payload = self.parse_runner_output(ro_commit.stdout)
-        self.assertTrue(commit_payload["readonlyViolation"])
-        self.assertIn(".git/HEAD", commit_payload["changedFiles"])
-
-        # Same unauthorized commit in writable role with allowedPaths: ["."] flags .git/HEAD as out of scope
-        self.make_executable(
-            self.bin / "codex",
-            "#!/bin/bash\n"
-            "printf 'committed2\\n' > committed2.txt\n"
-            f"{shlex.quote(git_bin)} add committed2.txt\n"
-            f"{shlex.quote(git_bin)} commit -m 'rogue2' >/dev/null\n"
-            "printf 'done\\n'\n",
-        )
-        rw_commit = self.run_runner(
-            "--role", "worker", "--cwd", self.workdir,
-            "--baseline-json", json.dumps({"allowedPaths": ["."]}),
-        )
-        self.assertEqual(rw_commit.returncode, 0, rw_commit.stderr)
-        _, rw_commit_payload = self.parse_runner_output(rw_commit.stdout)
-        self.assertIn(".git/HEAD", rw_commit_payload["changedFiles"])
-        self.assertEqual(rw_commit_payload["outOfScopeFiles"], [".git/HEAD"])
+        self.assertEqual(rw_payload["exitCode"], 0)
+        self.assertTrue((self.workdir / "created.txt").is_file())
 
     def test_wrappers_do_not_create_pycache_without_env_override(self):
         pycache = ROOT / "scripts" / "lib" / "__pycache__"
@@ -887,7 +857,7 @@ class CliRunnerTest(unittest.TestCase):
             self.bin / "codex",
             f"#!/bin/bash\ntouch {shlex.quote(str(marker_file))}\nprintf 'ran\\n'\n",
         )
-        for key in ("gitCleanHead", "fileSha1", "plannedNew", "allowedPaths"):
+        for key in ("gitCleanHead", "fileSha1", "plannedNew"):
             with self.subTest(key=key):
                 res = self.run_runner(
                     "--role", "worker", "--cwd", self.workdir,

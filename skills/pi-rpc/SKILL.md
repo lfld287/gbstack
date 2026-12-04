@@ -31,13 +31,13 @@ disable-model-invocation: true
 | `preflight` | `[--check-auth --model <M>]` | 离线快检（Node >= 18、`resolvePiBinary()`、socket 父目录权限）；传 `--check-auth --model <M>` 时额外校验鉴权；成功输出 `Preflight OK: pi-rpc (<piBin>)` |
 
 - `thinking` 支持 `"off"` | `"minimal"` | `"low"` | `"medium"`（默认） | `"high"` | `"xhigh"` | `"max"`。
-- **退出码**：`0` 成功（`status === 'done'` 且无 `readonly_violation`）、`1` 运行错误或 `error`/`aborted`、`2` 参数或 `baseline` 校验失败、`4` `readonly_violation`、`127` 找不到 `pi` 可执行文件、`128+N` 信号取消。
+- **退出码**：`0` 成功（`status === 'done'`）、`1` 运行错误或 `error`/`aborted`、`2` 参数或 `baseline` 校验失败、`127` 找不到 `pi` 可执行文件、`128+N` 信号取消。
 
 ## 三、热会话复用与安全边界
 
 1. **热会话复用（Prompt Cache 命中）**：`run` 会在 `stderr` 输出 `[pi-rpc] session_id=<id> ...`。返工或连续追问时，通过 `run-cli.sh --session-id <ID>`（映射角色配置 `sessionArgs`）或 `pi-rpc-ctl.sh run --session-id <ID>` 复传同一 `session_id`，直接复用常驻 `pi` 进程与历史上下文，大幅提升 `cacheRead` 命中率。
 2. **新任务与空闲可写会话自动轮换**：新独立任务省略 `--session-id`（或显式传 `--new-session` 映射 `newSessionArgs`）。当同 `cwd` 已存在 `idle` 态可写会话且 `model` 相同时，daemon 自动执行 `new_session` 清空旧上下文并**轮换新 `session_id`**（使旧 ID 失效，杜绝跨任务串上下文）；若该会话仍在 `running`/`busy`/`aborting` 态，则严格拒绝并发写。
-3. **4 键 `baseline` 与只读强制**：写入任务传 `--baseline-json`（仅接受 `gitCleanHead`、`fileSha1`、`plannedNew`、`allowedPaths`）；只读任务传 `--readonly`，将 `pi` 工具集限制为 `read,grep,find,ls` 并在返回前校验工作区零改动。同 `cwd` 仅允许 1 个活跃可写会话，多路并发写必须使用各自独立的 `git worktree`。
+3. **3 键 `baseline` 与只读沙箱约束**：写入任务传 `--baseline-json`（仅接受 `gitCleanHead`、`fileSha1`、`plannedNew`）；只读任务传 `--readonly`，将 `pi` 工具集限制为 `read,grep,find,ls`（通过内层工具约束保证只读，实际工作区改动由 Coordinator 通过 `git status` / `git diff` 核对）。同 `cwd` 仅允许 1 个活跃可写会话，多路并发写必须使用各自独立的 `git worktree`。
 
 ## 四、只读交叉审查与 Gemini 反过度防御裁决
 

@@ -4,7 +4,6 @@ import {
   closeSync,
   lstatSync,
   openSync,
-  readdirSync,
   readlinkSync,
   readSync,
   realpathSync,
@@ -14,7 +13,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { truncateUtf8 } from './protocol.mjs';
 
-const ALLOWED_BASELINE_KEYS = new Set(['gitCleanHead', 'fileSha1', 'plannedNew', 'allowedPaths']);
+const ALLOWED_BASELINE_KEYS = new Set(['gitCleanHead', 'fileSha1', 'plannedNew']);
 
 export class ValidationError extends Error {
   constructor(message) {
@@ -63,15 +62,13 @@ function runGit(workdir, args, { encoding = 'utf8' } = {}) {
 export function detectGitWorktree(workdir) {
   try {
     const inside = runGit(workdir, ['rev-parse', '--is-inside-work-tree']).trim();
-    if (inside !== 'true') return { inGit: false, toplevel: null };
-    const top = runGit(workdir, ['rev-parse', '--show-toplevel']).trim();
-    return { inGit: true, toplevel: realpathSync(top) };
+    return inside === 'true';
   } catch {
-    return { inGit: false, toplevel: null };
+    return false;
   }
 }
 
-function validateSafeRelpath(relpath, fieldName, { allowDot = false } = {}) {
+function validateSafeRelpath(relpath, fieldName) {
   if (typeof relpath !== 'string' || !relpath) {
     throw new ValidationError(`${fieldName} path must be a nonempty string`);
   }
@@ -84,7 +81,6 @@ function validateSafeRelpath(relpath, fieldName, { allowDot = false } = {}) {
   const normalized = path.posix.normalize(relpath);
   const parts = normalized.split('/').filter(Boolean);
   if (normalized === '.' || parts.length === 0) {
-    if (allowDot) return '.';
     throw new ValidationError(`${fieldName} path cannot be '.': ${relpath}`);
   }
   return parts.join('/');
@@ -170,11 +166,10 @@ function computeSha1(filePath) {
 }
 
 /**
- * Validates the 4-key baseline contract (gitCleanHead, fileSha1, plannedNew, allowedPaths).
- * Returns normalized allowedPaths array or null.
+ * Validates the 3-key baseline contract (gitCleanHead, fileSha1, plannedNew).
  */
 export function verifyBaseline(baseline, workdir, inGit) {
-  if (baseline === undefined || baseline === null) return null;
+  if (baseline === undefined || baseline === null) return;
   if (typeof baseline !== 'object' || Array.isArray(baseline)) {
     throw new ValidationError('baseline must be a JSON object');
   }
@@ -255,167 +250,6 @@ export function verifyBaseline(baseline, workdir, inGit) {
       }
     }
   }
-
-  if ('allowedPaths' in baseline) {
-    if (!Array.isArray(baseline.allowedPaths)) {
-      throw new ValidationError('baseline.allowedPaths must be an array');
-    }
-    return baseline.allowedPaths.map((p) => validateSafeRelpath(p, 'baseline.allowedPaths', { allowDot: true }));
-  }
-
-  return null;
-}
-
-function pathFingerprint(fullPath) {
-  let lst;
-  try {
-    lst = lstatSync(fullPath);
-  } catch {
-    return 'missing';
-  }
-  if (lst.isSymbolicLink()) {
-    try {
-      return `symlink:${readlinkSync(fullPath)}`;
-    } catch (err) {
-      return `unreadable-symlink:${err.code || ''}`;
-    }
-  }
-  if (lst.isFile()) {
-    try {
-      return `file:${computeSha1(fullPath)}`;
-    } catch (err) {
-      return `unreadable:${lst.mode}:${lst.size}:${lst.mtimeMs}:${err.code || ''}`;
-    }
-  }
-  if (lst.isDirectory()) {
-    return 'dir';
-  }
-  return `other:${lst.mode}`;
-}
-
-function toPosixRel(fromDir, fullPath) {
-  return path.relative(fromDir, fullPath).split(path.sep).join('/');
-}
-
-/**
- * Captures a lightweight workspace snapshot (Git status+HEAD or recursive walk).
- */
-export function captureSnapshot(workdir, inGit, toplevel) {
-  const snapshot = new Map();
-  if (inGit) {
-    let head = '';
-    try {
-      head = runGit(workdir, ['rev-parse', 'HEAD']).trim();
-    } catch {
-      head = '';
-    }
-    snapshot.set('.git/HEAD', `HEAD:${head}`);
-
-    const raw = runGit(workdir, ['status', '--porcelain=v1', '-uall', '-z'], { encoding: 'buffer' });
-    const records = [];
-    let start = 0;
-    for (let i = 0; i < raw.length; i += 1) {
-      if (raw[i] === 0) {
-        if (i > start) records.push(raw.subarray(start, i));
-        start = i + 1;
-      }
-    }
-    let idx = 0;
-    while (idx < records.length) {
-      const rec = records[idx];
-      if (rec.length < 4) {
-        idx += 1;
-        continue;
-      }
-      const status = rec.subarray(0, 2).toString('ascii');
-      const relTop = rec.subarray(3).toString('utf8');
-      const entries = [relTop];
-      if (status[0] === 'R' || status[0] === 'C' || status[1] === 'R' || status[1] === 'C') {
-        if (idx + 1 < records.length) entries.push(records[idx + 1].toString('utf8'));
-        idx += 2;
-      } else {
-        idx += 1;
-      }
-      for (const item of entries) {
-        const fullPath = path.join(toplevel || workdir, item);
-        const relWorkdir = toPosixRel(workdir, fullPath);
-        snapshot.set(relWorkdir, `${status}:${pathFingerprint(fullPath)}`);
-      }
-    }
-    return snapshot;
-  }
-
-  const walk = (dir) => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch (err) {
-      if (err.code === 'ENOENT') return;
-      if (err.code === 'EACCES' || err.code === 'EPERM') {
-        if (dir !== workdir) {
-          snapshot.set(toPosixRel(workdir, dir), `unreadable-dir:${err.code}`);
-        }
-        return;
-      }
-      throw err;
-    }
-    for (const entry of entries) {
-      if (entry.name === '.git') continue;
-      const fullPath = path.join(dir, entry.name);
-      const rel = toPosixRel(workdir, fullPath);
-      if (entry.isSymbolicLink()) {
-        try {
-          snapshot.set(rel, `symlink:${readlinkSync(fullPath)}`);
-        } catch (err) {
-          if (err.code === 'ENOENT') continue;
-          if (err.code === 'EACCES' || err.code === 'EPERM') {
-            snapshot.set(rel, `unreadable-symlink:${err.code}`);
-            continue;
-          }
-          throw err;
-        }
-      } else if (entry.isDirectory()) {
-        walk(fullPath);
-      } else {
-        snapshot.set(rel, pathFingerprint(fullPath));
-      }
-    }
-  };
-  walk(workdir);
-  return snapshot;
-}
-
-export function diffSnapshots(pre, post, allowedPaths) {
-  const keys = new Set([...pre.keys(), ...post.keys()]);
-  const changedFiles = [];
-  for (const key of keys) {
-    if (pre.get(key) !== post.get(key)) {
-      changedFiles.push(key);
-    }
-  }
-  changedFiles.sort();
-
-  if (!allowedPaths) {
-    return { changed_files: changedFiles, out_of_scope_files: [] };
-  }
-
-  const outOfScope = [];
-  for (const rel of changedFiles) {
-    if (path.posix.isAbsolute(rel) || rel.split('/').includes('..')) {
-      outOfScope.push(rel);
-      continue;
-    }
-    if (rel === '.git/HEAD' && !allowedPaths.includes('.git/HEAD') && !allowedPaths.includes('.git')) {
-      outOfScope.push(rel);
-      continue;
-    }
-    const allowedMatch = allowedPaths.some(
-      (allowed) => allowed === '.' || rel === allowed || rel.startsWith(`${allowed}/`)
-    );
-    if (!allowedMatch) outOfScope.push(rel);
-  }
-  outOfScope.sort();
-  return { changed_files: changedFiles, out_of_scope_files: outOfScope };
 }
 
 export function collectDiffStat(workdir, inGit, maxBytes = 16384) {

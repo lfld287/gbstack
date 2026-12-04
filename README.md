@@ -126,8 +126,8 @@ Homebrew, and npm-global installations.
   socket or sending `SIGTERM`/`SIGINT` aborts the active `pi` run immediately
   (no orphaned writes). Unused sessions and the idle daemon exit cleanly after
   30 minutes (`GBSTACK_PI_IDLE_TTL_MS`, `GBSTACK_PI_DAEMON_IDLE_TTL_MS`).
-- **Safety guards**: Writable runs enforce the 4-key `baseline`
-  (`gitCleanHead`, `fileSha1`, `plannedNew`, `allowedPaths`) and allow at most
+- **Safety guards**: Writable runs enforce the 3-key `baseline`
+  (`gitCleanHead`, `fileSha1`, `plannedNew`) and allow at most
   one active writable session per `cwd` (use separate git worktrees for
   parallel writes); read-only runs pass `--readonly` to restrict `pi` to
   `read,grep,find,ls`.
@@ -280,9 +280,9 @@ worker/reviewer do not retry or switch profiles on their own.
 3. **Transient inner CLI failure:** verify that the cause is transient (such as
    quota, rate limiting, expired authentication, or temporary service
    unavailability) and not an environment blocker. Verify zero diff against
-   the baseline and an empty `changedFiles` in `GBSTACK_CLI_RESULT_JSON`.
-   If either check shows changes, preserve the workspace and report without
-   falling back. If `cli.fallback` is configured, is not already active, and
+   the baseline via `git status` / `git diff` (or filesystem state in non-Git
+   directories). If any change is present, preserve the workspace and report
+   without falling back. If `cli.fallback` is configured, is not already active, and
    the user did not lock the primary CLI tool/model, preflight it first and
    switch to it and its `outerModel` if it passes. If no CLI fallback is usable,
    switch to Native only if `fallbackToNativeOnTransientFailure` allows it, a
@@ -355,35 +355,33 @@ retries or falls back.
 
 `run-cli.sh` resolves the binary, verifies the pre-write baseline (when
 `--baseline-json` is provided), injects Git/non-Git and `--add-dir` flags,
-enforces process-group timeouts, detects `readonly` workspace tampering and
-empty output, trims oversized output, and emits a trailing machine-readable block
-(note: Git snapshots use `git status -uall`, so `gitignored` files are not
-tracked in `changedFiles`):
+enforces process-group timeouts, detects empty output on `readonly` roles,
+trims oversized output, and emits a trailing machine-readable block
+(read-only enforcement relies on the inner CLI's tool/sandbox constraints, and
+Coordinator verifies actual workspace changes with `git status` / `git diff`):
 
 ```text
 --- GBSTACK_CLI_RESULT_JSON ---
-{"role":"worker","binary":"codex","profile":"rework","effectiveProfile":"default","provider":"openai","exitCode":0,"timedOut":false,"durationMs":1234,"emptyOutput":false,"readonlyViolation":false,"workdir":"...","changedFiles":[],"outOfScopeFiles":[]}
+{"role":"worker","binary":"codex","profile":"rework","effectiveProfile":"default","provider":"openai","exitCode":0,"timedOut":false,"durationMs":1234,"emptyOutput":false,"workdir":"..."}
 ```
 
 `profile` records what was requested; `effectiveProfile` records what ran
 (`default` in this example, because `cli.rework` is `null`). `provider` is
 from the effective profile. These are read-only verification fields.
 
-**`--baseline-json` contract:** Only the following four keys are accepted; any
+**`--baseline-json` contract:** Only the following three keys are accepted; any
 unknown key is rejected immediately with exit code `2` before launching the
 inner CLI:
 
 - `gitCleanHead`: Full `HEAD` SHA string for clean Git workspaces (`git status --porcelain` must be empty and `HEAD` must match).
 - `fileSha1`: Object mapping relative paths (under `--cwd`; `.` and symlinks are forbidden) to expected SHA-1 hex digests.
 - `plannedNew`: Array of relative paths (`.` forbidden) that must not exist before execution (including dangling symlinks).
-- `allowedPaths`: Array of allowed relative paths/directory prefixes (or `["."]` for the entire `--cwd` workspace).
 
 Exit codes:
 - `0`: Success
 - `1`: CLI non-zero exit or configuration error
 - `2`: Invalid arguments, requested fallback not configured, or pre-write baseline mismatch (including unknown `--baseline-json` keys)
 - `3`: Role missing or disabled
-- `4`: `readonly` role modified the workspace (`readonlyViolation`)
 - `5`: `readonly` role produced empty output (`emptyOutput`; must mark `未审完:`)
 - `124`: Timed out (process group terminated)
 - `127`: Executable not found

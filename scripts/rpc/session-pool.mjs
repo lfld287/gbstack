@@ -5,10 +5,8 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { JsonlDecoder } from './protocol.mjs';
 import {
-  captureSnapshot,
   collectDiffStat,
   detectGitWorktree,
-  diffSnapshots,
   resolveWorkdir,
   verifyBaseline,
 } from './workspace-guard.mjs';
@@ -142,11 +140,10 @@ function killProcessGroup(pid, signal) {
 }
 
 export class PiSession {
-  constructor({ id, piBin, cwd, inGit, toplevel, thinking, readonly, model, log, onClose }) {
+  constructor({ id, piBin, cwd, inGit, thinking, readonly, model, log, onClose }) {
     this.id = id;
     this.cwd = cwd;
     this.inGit = inGit;
-    this.toplevel = toplevel;
     this.thinking = thinking;
     this.readonly = readonly;
     this.model = model || null;
@@ -347,9 +344,6 @@ export class PiSession {
     run.endedAt = Date.now();
 
     try {
-      const postSnapshot = captureSnapshot(this.cwd, this.inGit, this.toplevel);
-      const { changed_files, out_of_scope_files } = diffSnapshots(run.preSnapshot, postSnapshot, run.allowedPaths);
-      const readonly_violation = Boolean(this.readonly && changed_files.length > 0);
       const diff_stat = collectDiffStat(this.cwd, this.inGit);
 
       const status = run.aborted ? 'aborted' : run.assistantError ? 'error' : 'done';
@@ -360,9 +354,6 @@ export class PiSession {
         reply: run.lastReply,
         tools_used: run.toolsUsed,
         usage: run.usage,
-        changed_files,
-        out_of_scope_files,
-        readonly_violation,
         diff_stat,
       };
       if (run.assistantError) {
@@ -385,7 +376,7 @@ export class PiSession {
     for (const w of waiters) w();
   }
 
-  async startPrompt(prompt, waitMs, allowedPaths, thinking, { signal } = {}) {
+  async startPrompt(prompt, waitMs, thinking, { signal } = {}) {
     if (this.state !== 'idle') {
       throw new Error(`Session ${this.id} is ${this.state}; cannot start prompt`);
     }
@@ -404,14 +395,6 @@ export class PiSession {
       }
     }
 
-    let preSnapshot;
-    try {
-      preSnapshot = captureSnapshot(this.cwd, this.inGit, this.toplevel);
-    } catch (err) {
-      if (this.state === 'busy') this.state = 'idle';
-      throw err;
-    }
-
     const run = {
       startedAt: Date.now(),
       endedAt: null,
@@ -423,8 +406,6 @@ export class PiSession {
       lastReply: '',
       usage: null,
       waiters: [],
-      preSnapshot,
-      allowedPaths,
       settledResult: null,
     };
     this.activeRun = run;
@@ -679,8 +660,8 @@ export class SessionPool {
     onSession,
   }) {
     const workdir = resolveWorkdir(cwd);
-    const { inGit, toplevel } = detectGitWorktree(workdir);
-    const allowedPaths = verifyBaseline(baseline, workdir, inGit);
+    const inGit = detectGitWorktree(workdir);
+    verifyBaseline(baseline, workdir, inGit);
     const requestedModel = model || process.env.GBSTACK_PI_MODEL || null;
 
     if (session_id) {
@@ -701,7 +682,7 @@ export class SessionPool {
       if (signal?.aborted) {
         throw new Error('Run aborted before prompt start');
       }
-      return sess.startPrompt(prompt, wait_ms, allowedPaths, thinking, { signal });
+      return sess.startPrompt(prompt, wait_ms, thinking, { signal });
     }
 
     if (!readonly && this.writableCwdOwners.has(workdir)) {
@@ -739,7 +720,7 @@ export class SessionPool {
           if (signal?.aborted) {
             throw new Error('Run aborted before prompt start');
           }
-          return existing.startPrompt(prompt, wait_ms, allowedPaths, thinking ?? 'medium', { signal });
+          return existing.startPrompt(prompt, wait_ms, thinking ?? 'medium', { signal });
         }
         await existing.close();
         if (this.writableCwdOwners.has(workdir)) {
@@ -771,7 +752,6 @@ export class SessionPool {
         piBin,
         cwd: workdir,
         inGit,
-        toplevel,
         thinking: thinking ?? 'medium',
         readonly,
         model: requestedModel,
@@ -782,7 +762,7 @@ export class SessionPool {
       this.pendingSpawns -= 1;
       reserved = false;
       onSession?.(sess);
-      return await sess.startPrompt(prompt, wait_ms, allowedPaths, undefined, { signal });
+      return await sess.startPrompt(prompt, wait_ms, undefined, { signal });
     } catch (err) {
       if (sess) {
         await sess.close();

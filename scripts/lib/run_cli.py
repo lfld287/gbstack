@@ -349,19 +349,14 @@ def detect_git_worktree(workdir):
     try:
         result = _git_command(workdir, "rev-parse", "--is-inside-work-tree", text=True)
     except OSError:
-        return False, None
-    if result.returncode != 0 or result.stdout.strip() != "true":
-        return False, None
-    top_result = _git_command(workdir, "rev-parse", "--show-toplevel", text=True)
-    if top_result.returncode != 0:
-        return True, workdir
-    return True, Path(top_result.stdout.strip()).resolve()
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "true"
 
 
-ALLOWED_BASELINE_KEYS = frozenset({"gitCleanHead", "fileSha1", "plannedNew", "allowedPaths"})
+ALLOWED_BASELINE_KEYS = frozenset({"gitCleanHead", "fileSha1", "plannedNew"})
 
 
-def validate_safe_relpath(relpath, field_name, *, allow_dot=False):
+def validate_safe_relpath(relpath, field_name):
     if type(relpath) is not str or not relpath:
         raise ValueError(f"{field_name} path must be a nonempty string")
     if os.path.isabs(relpath) or "\\" in relpath:
@@ -371,8 +366,6 @@ def validate_safe_relpath(relpath, field_name, *, allow_dot=False):
     if ".." in parts:
         raise ValueError(f"{field_name} path cannot contain '..': {relpath!r}")
     if not parts:
-        if allow_dot:
-            return "."
         raise ValueError(f"{field_name} path cannot be '.': {relpath!r}")
     return parsed.as_posix()
 
@@ -468,100 +461,6 @@ def verify_baseline(baseline_json, workdir, in_git):
             if exists:
                 raise ValueError(f"baseline.plannedNew already exists: {relpath}")
 
-    allowed_paths = None
-    if "allowedPaths" in baseline:
-        if not isinstance(baseline["allowedPaths"], list):
-            raise ValueError("baseline.allowedPaths must be a list")
-        allowed_paths = [
-            validate_safe_relpath(raw_path, "baseline.allowedPaths", allow_dot=True)
-            for raw_path in baseline["allowedPaths"]
-        ]
-
-    return allowed_paths
-
-
-def _path_fingerprint(full_path):
-    if os.path.islink(full_path):
-        return ("symlink", os.readlink(full_path))
-    if os.path.isfile(full_path):
-        try:
-            return ("file", compute_sha1(full_path))
-        except OSError as error:
-            st = os.lstat(full_path)
-            return ("unreadable", st.st_mode, st.st_size, st.st_mtime_ns, error.errno)
-    if os.path.isdir(full_path):
-        return ("dir", None)
-    return ("missing", None)
-
-
-def capture_snapshot(workdir, in_git, toplevel):
-    snapshot = {}
-    if in_git:
-        head_res = _git_command(workdir, "rev-parse", "HEAD", text=True)
-        snapshot[".git/HEAD"] = ("HEAD", head_res.stdout.strip() if head_res.returncode == 0 else None)
-        res = _git_command(workdir, "status", "--porcelain=v1", "-uall", "-z", text=False)
-        if res.returncode != 0:
-            raise RuntimeError(f"git status failed: {res.stderr.decode('utf-8', errors='replace')}")
-        records = res.stdout.split(b"\0")
-        if records and records[-1] == b"":
-            records.pop()
-        idx = 0
-        while idx < len(records):
-            rec = records[idx]
-            if len(rec) < 4:
-                idx += 1
-                continue
-            status = rec[:2].decode("ascii", errors="replace")
-            rel_top = rec[3:].decode("utf-8", errors="replace")
-            entries = [rel_top]
-            if status[0] in ("R", "C") or status[1] in ("R", "C"):
-                if idx + 1 < len(records):
-                    entries.append(records[idx + 1].decode("utf-8", errors="replace"))
-                idx += 2
-            else:
-                idx += 1
-            for item in entries:
-                full_path = toplevel / item
-                rel_workdir = PurePosixPath(Path(os.path.relpath(full_path, workdir))).as_posix()
-                snapshot[rel_workdir] = (status, _path_fingerprint(full_path))
-        return snapshot
-
-    for dirpath, dirnames, filenames in os.walk(workdir, followlinks=False):
-        kept_dirs = []
-        for dirname in dirnames:
-            if dirname == ".git":
-                continue
-            full_dir = os.path.join(dirpath, dirname)
-            if os.path.islink(full_dir):
-                rel = PurePosixPath(Path(os.path.relpath(full_dir, workdir))).as_posix()
-                snapshot[rel] = ("symlink", os.readlink(full_dir))
-            else:
-                kept_dirs.append(dirname)
-        dirnames[:] = kept_dirs
-        for filename in filenames:
-            full_file = os.path.join(dirpath, filename)
-            rel = PurePosixPath(Path(os.path.relpath(full_file, workdir))).as_posix()
-            snapshot[rel] = _path_fingerprint(full_file)
-    return snapshot
-
-
-def compute_out_of_scope(changed_files, allowed_paths):
-    if allowed_paths is None:
-        return []
-    out_of_scope = []
-    for rel in changed_files:
-        if os.path.isabs(rel) or ".." in PurePosixPath(rel).parts:
-            out_of_scope.append(rel)
-            continue
-        if rel == ".git/HEAD" and ".git/HEAD" not in allowed_paths and ".git" not in allowed_paths:
-            out_of_scope.append(rel)
-            continue
-        if any(allowed == "." or rel == allowed or rel.startswith(allowed + "/") for allowed in allowed_paths):
-            continue
-        out_of_scope.append(rel)
-    return sorted(out_of_scope)
-
-
 def truncate_output(text, max_bytes):
     if max_bytes <= 0:
         return ""
@@ -621,12 +520,11 @@ def run_cli_command(argv):
     if binary_path is None:
         return 127
 
-    in_git, toplevel = detect_git_worktree(workdir)
+    in_git = detect_git_worktree(workdir)
 
-    allowed_paths = None
     if args.baseline_json is not None:
         try:
-            allowed_paths = verify_baseline(args.baseline_json, workdir, in_git)
+            verify_baseline(args.baseline_json, workdir, in_git)
         except ValueError as error:
             print(f"Error: {error}", file=sys.stderr)
             return 2
@@ -683,8 +581,6 @@ def run_cli_command(argv):
         stdin_mode = subprocess.DEVNULL
         stdin_bytes = None
 
-    pre_snapshot = capture_snapshot(workdir, in_git, toplevel)
-
     env = os.environ.copy()
     env.update(cli_cfg["env"])
     timeout = args.timeout if args.timeout is not None else cli_cfg["timeoutSeconds"]
@@ -709,12 +605,6 @@ def run_cli_command(argv):
     duration_ms = outcome["duration_ms"]
     stdout_bytes = outcome["stdout_bytes"]
     stderr_bytes = outcome["stderr_bytes"]
-    post_snapshot = capture_snapshot(workdir, in_git, toplevel)
-    changed_files = sorted(
-        key for key in (set(pre_snapshot) | set(post_snapshot))
-        if pre_snapshot.get(key) != post_snapshot.get(key)
-    )
-    out_of_scope_files = compute_out_of_scope(changed_files, allowed_paths)
 
     stdout_text = stdout_bytes.decode("utf-8", errors="replace")
     stderr_text = stderr_bytes.decode("utf-8", errors="replace")
@@ -723,7 +613,6 @@ def run_cli_command(argv):
         if not stderr_text.endswith("\n"):
             sys.stderr.write("\n")
 
-    readonly_violation = bool(role["readonly"] and changed_files)
     empty_output = stdout_text.strip() == ""
 
     rendered_stdout = truncate_output(stdout_text, args.max_output_bytes)
@@ -739,10 +628,7 @@ def run_cli_command(argv):
         "timedOut": timed_out,
         "durationMs": duration_ms,
         "emptyOutput": empty_output,
-        "readonlyViolation": readonly_violation,
         "workdir": str(workdir),
-        "changedFiles": changed_files,
-        "outOfScopeFiles": out_of_scope_files,
         "profile": args.profile,
         "effectiveProfile": effective_profile,
         "provider": cli_cfg["provider"],
@@ -751,8 +637,6 @@ def run_cli_command(argv):
 
     if timed_out:
         return 124
-    if readonly_violation:
-        return 4
     if role["readonly"] and exit_code == 0 and empty_output:
         return 5
     if exit_code != 0:

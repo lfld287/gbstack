@@ -22,7 +22,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_PATH = path.join(__dirname, 'pi-rpc-daemon.mjs');
 
 const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-const ALLOWED_BASELINE_KEYS = new Set(['gitCleanHead', 'fileSha1', 'plannedNew', 'allowedPaths']);
+const ALLOWED_BASELINE_KEYS = new Set(['gitCleanHead', 'fileSha1', 'plannedNew']);
 
 const LOCK_WAIT_MS = 5000;
 const LOCK_STALE_MS = 10000;
@@ -445,7 +445,6 @@ async function cmdRun(argv, sockPath) {
       }
     }
 
-    if (result.readonly_violation) return 4;
     if (result.status === 'done' || result.status === 'running') return 0;
     return 1;
   } finally {
