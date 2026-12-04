@@ -44,7 +44,7 @@ disable-model-invocation: true
 
 - 开局用 `swarm{action:"title"}` 命名；若环境提供 `swarm_pane`，则其与 `narrator` 互斥；若 `swarm{action:"add"}` 返回 `open_board`，首轮回复末行原样贴出最新 `open_board`。
 - **先拆后派与 ~400 行软上限**：非微小任务（> 1–2 文件或预计 > ~400 行）须先由 `plan` 或 Coordinator 按文件、模块或职责等可独立验收的语义边界拆为有序切片，严禁整块丢给单个 `worker`（1–2 文件且 <= ~400 行无需强拆）；禁跨函数/符号硬切。单 `worker` 单次改动控制在**约 400 行以内**（软上限，可略浮动）；单文件超限优先纵向分步串行。仅当拆分致中间态无法编译/验证（原子迁移/重构）或主体为批量重命名、纯删除、锁/生成/快照文件时允许不强拆/超限，须在方案或 brief 写明理由。
-- 若环境提供 `update_steps` 且为多步任务（3–12 步，如侦察/设计/切片实现/验证/审查/提交），Coordinator 开局并行调用（纯问答、1–2 步或未定探索可跳过）。未知细节时先列粗粒度阶段；一旦 `plan`、Coordinator 或 `polish`/`council` 裁决拆出具体切片，立即逐项标出（禁把多切片压成单个「实现」/「修复」），并行切片可同标 `in_progress`，获实证或验收后标 `done`。超 12 步上限时先压缩外围步骤；仍超则展开当前阶段/批具体切片，将已完结或未开始部分折叠为 1 条，总数始终 `<= 12`。该清单与 `swarm_pane`（`plan.json`）互补。
+- **休眠前进度汇报**：不强制维护 `update_steps`/待办清单。**Coordinator 每次休眠前（调用 `swarm_wait` 或结束本轮等待成员返回前），若有新进展或状态变化，须向用户简明汇报进度（标明已完成、进行中与尚未验收）；无新进展则不重复汇报**。
 - 同波次无依赖且无同文件重叠的切片可同轮并行 `add`（隔离写用 `share`/`branch`，合入后复验总 diff）；有依赖或同文件切片严格串行，验收并刷新基线后再派下一步，同文件禁并发写。首轮 `add` 后等 `@coordinator` 唤醒，后续用 `swarm_wait{since}`，禁轮询。`#seq` 引用前文，需唤醒才 `@name`。
 - Brief 自包含最新需求、验收标准、允许与禁止路径、关键事实、绝对工作区路径与 `cwd`、交付物、指定验证命令或人工判据、默认 10 分钟软期限。
 - Brief 写明审查判定、统一向 `@coordinator [done]` 交接、禁二次派活、禁 Git 提交推送、禁顺手重构。额外改动须先报理由获批。
@@ -63,7 +63,6 @@ disable-model-invocation: true
 - Coordinator 验收后独占 `git add -- <明确路径>` 和 `git commit`。未授权不得 `push`。
 - 集成验收后主动 `kill` 无后续任务的完工业务成员，先确认 `waiting`，需提交时等 `git commit` 成功。只读交付消费后可 `kill`。异常、取消或驳回的隔离工作区先披露并确认去留再 `kill`。
 - 有 `monitor` 时在最终汇报前向面板发送无 `@` 的 `[done] <summary>`。
-- 若本任务启用了 `update_steps`，在最终回复用户前（无论完成、取消、阻塞停手还是中止）必须最后一次调用 `update_steps`，将全部步骤更新为终态（`done` / `skipped` / `failed`），不得遗留 `pending` 或 `in_progress`，且**严禁传空数组 `[]`**（会报错 `steps must not be empty`）。
 
 ## 五、环境阻塞与运行期故障恢复
 
