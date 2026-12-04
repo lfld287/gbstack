@@ -2,6 +2,7 @@
 name: pi-rpc
 description: >-
   Use scripts/pi-rpc-ctl.sh (or run-cli.sh with roles configured via {pluginRoot}/scripts/pi-rpc-ctl.sh) to drive the persistent pi --mode rpc UDS daemon with hot session reuse, prompt-cache hits, and disconnect/timeout auto-abort.
+disable-model-invocation: true
 ---
 
 # `pi-rpc` 常驻 Daemon 与 CLI 驱动指南

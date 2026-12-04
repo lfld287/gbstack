@@ -2,6 +2,7 @@
 name: unslop
 description: >-
   `unslop`、`cut AI tells`、去 AI 味或消除 AI 写作痕迹时使用。适用于中英文技术文档、PR 和回复，也用于 `teach`、`blast-radius` 的后置文本过滤。
+disable-model-invocation: true
 ---
 
 # 去 AI 写作痕迹

@@ -13,7 +13,7 @@ description: 仅当用户显式调用 /swarm 或当前会话已存在活跃 Swar
 - 可选外部增强：显式 Orca 请求在当前环境已安装相应技能时走 `orchestration` / `orca-cli`，未安装则按常规处理。
 - 可选外部增强：最终回复在当前环境已安装 `long-answer-html` 时按该技能分流，未安装则按常规回复。
 - 单机已改后再由用户触发进入 Swarm 时，先披露未提交现场并采集当前态基线。
-- **进入 Swarm 或派发任何成员前，必先读取 `subagent-first` 技能解析生效角色配置、外部 CLI 预检、写前基线与协调规程。** 显式调用 `/swarm` 或当前会话已有活跃 Swarm 时，读取该技能还会启用内置总入口路由与按需剧本。
+- **进入 Swarm 或派发任何成员前，必先从本规则文件所在目录解析并读取 [`../skills/subagent-first/SKILL.md`](../skills/subagent-first/SKILL.md)，获取生效角色配置、外部 CLI 预检、写前基线与协调规程。** 显式调用 `/swarm` 或当前会话已有活跃 Swarm 时，读取该手册还会启用内置总入口路由、按需剧本与技能索引（`gbstack` 全部技能已禁用普通对话自动触发，仅在 Swarm 内按路径加载或由用户显式 `/<skill>` 触发）。
 
 ## 红线
 

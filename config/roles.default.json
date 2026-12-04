@@ -159,6 +159,20 @@
         "rework": null,
         "fallback": null
       }
+    },
+    "monitor": {
+      "description": "Optional Swarm stall monitor powered by built-in swarm_monitor skill.",
+      "prompt": null,
+      "skill": "swarm_monitor",
+      "readonly": true,
+      "workspace": "inherit",
+      "mode": "native",
+      "native": {
+        "provider": "google",
+        "model": "gemini-4-hydrogen-low",
+        "lowQuotaFallback": null
+      },
+      "cli": null
     }
   },
   "reviews": {
@@ -186,6 +200,7 @@
     "recon": "scout",
     "plan": "plan",
     "implement": "worker",
+    "monitor": "monitor",
     "review": "default",
     "interrogate": "default",
     "council": "council"

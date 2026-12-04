@@ -2,6 +2,7 @@
 name: architect
 description: >-
   用于 /architect、architect this、design this、架构设计，或直接写码会锁死错误结构的非平凡任务。先追踪现有系统，再比较类型、签名和模块边界。
+disable-model-invocation: true
 ---
 
 # 先定结构再实现

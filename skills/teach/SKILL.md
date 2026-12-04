@@ -2,6 +2,7 @@
 name: teach
 description: >-
   用于把代码、变更或子系统讲透（teach me this、help me really understand X、explain this change or subsystem to me）。结合 how 和 why 做渐进式讲解。
+disable-model-invocation: true
 ---
 
 # 把代码讲透

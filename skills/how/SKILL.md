@@ -2,6 +2,7 @@
 name: how
 description: >-
   用于「X 如何工作」（how does X work）、改码前走查（code walkthrough）和模块归属或分层判断（where should this live、which package owns this、is this the right layer）。解释架构、运行时流向与职责边界。设计动机和历史决策用 why。
+disable-model-invocation: true
 ---
 
 # 理解代码如何工作

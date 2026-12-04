@@ -66,7 +66,7 @@ or set `GBSTACK_ALLOW_PROJECT_CLI=1`. This opt-in also applies to project-level
 `rework` and `fallback` overrides.
 
 **Built-in slots:**
-- Role slots (`ROLE_SLOTS`): `recon`, `plan`, `implement`
+- Role slots (`ROLE_SLOTS`): `recon`, `plan`, `implement`, `monitor`
 - Review slots (`REVIEW_SLOTS`): `review`, `interrogate`, `council`
 
 When a user explicitly requests review by a specific CLI tool (such as `codex`,
@@ -689,13 +689,15 @@ Swarm work to one of eight [on-demand playbooks](skills/subagent-first/playbooks
 Read the matching playbook before breaking down the work or writing briefs. If
 none applies, follow the standard `subagent-first` workflow.
 
-Twelve standalone engineering skills cover code tracing (`how`), design history
-(`why`), system explanation (`teach`), architecture (`architect`), change
-impact (`blast-radius`), design critique (`interrogate`), editing (`unslop`),
-context recovery (`ketchup`), course correction (`correct`), requirements
-refinement (`sharpen`), multi-provider iterative review (`council`), and
-persistent `pi --mode rpc` daemon and CLI driving (`pi-rpc`). Use them on their own or
-reference them in Swarm briefs.
+Thirteen engineering skills (all configured with `disable-model-invocation: true`
+so they do not auto-trigger in normal conversations; loaded via `subagent-first`
+inside `/swarm` or invoked explicitly via `/<skill>`) cover review-fix-review
+convergence loops (`polish`), code tracing (`how`), design history (`why`),
+system explanation (`teach`), architecture (`architect`), change impact
+(`blast-radius`), design critique (`interrogate`), editing (`unslop`), context
+recovery (`ketchup`), course correction (`correct`), requirements refinement
+(`sharpen`), multi-provider iterative review (`council`), and persistent
+`pi --mode rpc` daemon and CLI driving (`pi-rpc`).
 
 ## Verification
 
@@ -751,6 +753,8 @@ gbstack/
 │   ├── ketchup/
 │   │   └── SKILL.md
 │   ├── pi-rpc/
+│   │   └── SKILL.md
+│   ├── polish/
 │   │   └── SKILL.md
 │   ├── sharpen/
 │   │   └── SKILL.md

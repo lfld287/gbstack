@@ -2,6 +2,7 @@
 name: correct
 description: >-
   `/correct`、反复纠正同一类 agent 错误或把错误固化为仓库防线时使用，对应 `fix recurring agent mistakes`、`enforce a repository guardrail`。
+disable-model-invocation: true
 ---
 
 # 根治重复的 agent 错误

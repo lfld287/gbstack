@@ -2,6 +2,7 @@
 name: blast-radius
 description: >-
   用于影响面评估（blast radius of X、what could this break），或在合并、上线前审查不放心的 diff。找出 diff 之外的隐性破坏并实跑验证。
+disable-model-invocation: true
 ---
 
 # 验证变更影响面

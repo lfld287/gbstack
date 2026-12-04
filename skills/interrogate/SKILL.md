@@ -2,6 +2,7 @@
 name: interrogate
 description: >-
   对抗审查、多模型审查、代码压力测试或找盲点时使用。英文触发包括 `interrogate`、`adversarial review`、`multi-model review`、`challenge this`、`stress test this code`、`find blind spots`、`tear this apart`。
+disable-model-invocation: true
 ---
 
 # 对抗审查

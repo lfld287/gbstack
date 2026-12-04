@@ -114,7 +114,7 @@ class ResolveRolesTest(unittest.TestCase):
                 "user": None,
                 "project": None,
             },
-            "roleCount": 6,
+            "roleCount": 7,
             "reviewCount": 2,
             "cliRoleCount": 1,
         })
@@ -124,11 +124,12 @@ class ResolveRolesTest(unittest.TestCase):
         self.assertEqual(dump["sources"], result["sources"])
         self.assertEqual(list(dump["roles"]), [
             "scout", "plan", "worker", "reviewer-gemini",
-            "reviewer-claude", "reviewer-codex",
+            "reviewer-claude", "reviewer-codex", "monitor",
         ])
         self.assertEqual(dump["slots"], {
             "recon": "scout", "plan": "plan", "implement": "worker",
-            "review": "default", "interrogate": "default", "council": "council",
+            "monitor": "monitor", "review": "default", "interrogate": "default",
+            "council": "council",
         })
         self.assertEqual(dump["cliRoles"], [
             {
@@ -164,6 +165,12 @@ class ResolveRolesTest(unittest.TestCase):
         self.assertEqual(self.success("slot", "implement"), {
             "slot": "implement", "kind": "role", "target": "worker", "role": worker,
         })
+        monitor = dump["roles"]["monitor"]
+        self.assertEqual(monitor["skill"], "swarm_monitor")
+        self.assertEqual(monitor["native"]["model"], "gemini-4-hydrogen-low")
+        self.assertEqual(self.success("slot", "monitor"), {
+            "slot": "monitor", "kind": "role", "target": "monitor", "role": monitor,
+        })
 
         for name, providers, cli_roles in [
             ("default", ["google", "anthropic"], []),
@@ -189,7 +196,6 @@ class ResolveRolesTest(unittest.TestCase):
         self.invalid(self.role("worker", codex={"provider": "openai"}), "$.roles.worker.codex", "cli")
         self.invalid({"slots": {"codexReview": "council"}}, "$.slots.codexReview", "schemaVersion 2")
         self.invalid({"slots": {"coordinator": "coordinator"}}, "$.slots.coordinator", "removed")
-        self.invalid({"slots": {"monitor": "monitor"}}, "$.slots.monitor", "removed")
 
     def test_custom_pi_and_omp_cli_roles_and_normalization(self):
         self.config(self.user_config, {
@@ -309,7 +315,7 @@ class ResolveRolesTest(unittest.TestCase):
 
     def test_null_deletion_recreation_and_named_nulls(self):
         self.config(self.user_config, {
-            "roles": {"worker": None, "scout": None}, "reviews": {"default": None, "council": None},
+            "roles": {"worker": None, "monitor": None}, "reviews": {"default": None, "council": None},
         })
         self.config(self.project_config, {
             "roles": {"worker": {
@@ -320,7 +326,7 @@ class ResolveRolesTest(unittest.TestCase):
                 "members": ["reviewer-gemini"], "minDistinctProviders": 1,
                 "requireDistinctProviders": True, "allowSameProviderFallback": True,
             }},
-            "slots": {"recon": None, "council": None},
+            "slots": {"monitor": None, "council": None},
         })
         options = ("--user-config-dir", self.user_dir, "--project-config-dir", self.project_dir)
         dump = self.success(*options, "dump")
@@ -332,7 +338,7 @@ class ResolveRolesTest(unittest.TestCase):
         self.assertIsNone(worker["promptPath"])
         self.assertNotIn("description", dump["reviews"]["default"])
         self.assertNotIn("onIncomplete", dump["reviews"]["default"])
-        for command, name in [("role", "scout"), ("review", "council"), ("slot", "recon"), ("slot", "council")]:
+        for command, name in [("role", "monitor"), ("review", "council"), ("slot", "monitor"), ("slot", "council")]:
             with self.subTest(command=command, name=name):
                 self.failure(self.invoke(*options, command, name), 3, name)
 

@@ -2,6 +2,7 @@
 name: subagent-first
 description: >-
   顶层 Coordinator 的 Swarm 协调手册，涵盖生效角色配置、外部 CLI 预检、写前基线、审查验收与故障恢复。
+disable-model-invocation: true
 ---
 
 # Swarm 协调规程
@@ -27,6 +28,7 @@ description: >-
 | `recon` | `scout` 本地与远端严格只读取证与诊断（禁任何本地/远端写文件、`/tmp` 脚本、编译或状态变更） |
 | `plan` | `plan` 设计与规划 |
 | `implement` | `worker` 覆盖所有改变本地或远端状态的任务（含代码修改、非只读诊断/压测、远端/`/tmp` 脚本等） |
+| `monitor` | `monitor`，多路并发写或长耗时多阶段接力时按需启用；启用时必须显式传解析出的 `native.model`（不继承主模型），若槽位为 `null` 则不启用 |
 | `review` | 常规 Review Gate 和 PR 的独立 `reviewer` |
 | `interrogate` | 对抗审查的 `reviewer` |
 | `council` | 显式 [`council`](../council/SKILL.md) 的异构 `reviewer` |
@@ -53,11 +55,12 @@ description: >-
 - 按槽位关联的 `reviews.*` 的 `members` 派发，使用解析后的 `memberRoles`。按 `requireDistinctProviders` 和 `minDistinctProviders` 核对实际审查的提供商覆盖，CLI 成员以结果摘要中的生效 `provider` 为准，回退受 `allowSameProviderFallback` 约束。出现缺家或未审完时分别按 `onMissingProvider` 和 `onIncomplete` 处理（见第五节）。复审遵守 `maxRounds` 及下述返工限制。
 - 区分「已返回／待验收」「未通过」「已完成」。核验实际 diff、指定命令真实退出码与输出或人工证据。并发写先合入主工作区再复验总 diff，按需派审。**Gemini 防御性复核门禁**：Coordinator 汇总审查时必须逐条判断**是否值得做**；尤其对任一审查方（含经 `pi-rpc` daemon CLI 或外部 CLI 运行的 GPT 审查方，如 `gpt-6.2-astra`），因 GPT 审查方防御倾向强，其提出的每一条阻塞项或建议项在进入返工前，**必须由 Gemini（Coordinator，必要时结合 `reviewer-gemini`）做反过度防御判断与「是否值得做」裁决**——逐条核验真实运行时触发路径、实际风险收益与新增复杂度/维护成本；对假想边界、无实证空值/兜底保护、过度包装或低 ROI 项直接驳回并记录理由，禁止原样照单派返工。公共接口或行为边界有分歧时交用户拍板。只派 `worker` 修复经裁决有实证且值得做的阻塞项，解决后复验。
 - 越界先问理由，按基线逐块回退，禁整文件回退。归属不清则保留并请用户决定。回退后复核改动并重跑验证。
-- 非审查收口返工（如同因卡死或未推进）确认停写后，单任务最多重试 1 次，仍失败即停止并上报。非 `council` 审查已有实证推进、只剩经裁决值得修的独立审查局部阻塞项时，单任务另给最多 1 次审查收口返工，不占前述重试额度。收口后仍有任意阻塞项、未推进或复验失败即停止并上报。显式 `council` 多轮评议按 [`../council/SKILL.md`](../council/SKILL.md) 的轮次上限执行，其间未推进或复验失败仍受前述非审查返工 1 次上限约束。两类额度均为单任务累计上限，互不挪用，错误变化、新增阻塞项、刷新基线或切换模型均不重置额度。返工 brief 带当前有效基线。
+- 非审查收口返工（如同因卡死或未推进）确认停写后，单任务最多重试 1 次，仍失败即停止并上报。非 `council`/`polish` 审查已有实证推进、只剩经裁决值得修的独立审查局部阻塞项时，单任务另给最多 1 次审查收口返工，不占前述重试额度。收口后仍有任意阻塞项、未推进或复验失败即停止并上报。显式 `council` 或 `polish` 多轮闭环按各自技能（[`../council/SKILL.md`](../council/SKILL.md)、[`../polish/SKILL.md`](../polish/SKILL.md)）的轮次上限执行，其间未推进或复验失败仍受前述非审查返工 1 次上限约束。两类额度均为单任务累计上限，互不挪用，错误变化、新增阻塞项、刷新基线或切换模型均不重置额度。返工 brief 带当前有效基线。
 - Native 返工保持原角色、成员名与工作区，必要时用 `swarm{action:"model", name, model}` 原地切到 `native.reworkModel`，省略时用 `native.model`。
 - CLI 返工唤醒原成员并沿用原 `ROLE_ID`；若上一轮汇报附带 `[pi-rpc] session_id=...`，在 brief 中补充 `SESSION_ID: <id>` 以复用热会话与 prompt cache。任务若已切到 `fallback`，brief 继续用 `CLI_PROFILE: fallback`，不切回已失败的 profile；否则指定 `CLI_PROFILE: rework`。未配置 `cli.rework` 时，runner 沿用基础 `cli`（`effectiveProfile: default`）。有 `cli.rework` 且 `(ROLE_ID, rework)` 尚未通过会话预检时，先用 `--profile rework` 预检，失败按第二节处理。若生效的 `outerModel` 与当前外层模型不同，Coordinator 用 `swarm{action:"model", name, model}` 原地切换。
 - Coordinator 验收后独占 `git add -- <明确路径>` 和 `git commit`。未授权不得 `push`。
 - 集成验收后主动 `kill` 无后续任务的完工业务成员，先确认 `waiting`，需提交时等 `git commit` 成功。只读交付消费后可 `kill`。异常、取消或驳回的隔离工作区先披露并确认去留再 `kill`。
+- 有 `monitor` 时在最终汇报前向面板发送无 `@` 的 `[done] <summary>`。
 
 ## 五、环境阻塞与运行期故障恢复
 
@@ -91,7 +94,7 @@ description: >-
 
 匹配任务后，**先读对应剧本再拆任务与写 brief**。初始上下文不全量预读八篇。若八篇均不匹配，按常规 `subagent-first` 拆解。
 
-剧本沿用前六节的分工与门禁。Coordinator 按第二节将剧本中的角色引用解析为槽位，落实写前基线和 Review Gate。验收后由 Coordinator 独占 `git add -- <明确路径>` 与 `git commit`。
+剧本沿用前六节的分工与门禁。Coordinator 按第二节将剧本中的角色引用解析为槽位，落实写前基线和 Review Gate，并在多路并发写或长耗时多阶段接力时按需启用 `monitor`（显式传 `slots.monitor` 解析出的 `native.model`）。验收后由 Coordinator 独占 `git add -- <明确路径>` 与 `git commit`。
 
 | 剧本 | 触发场景 | 路径 |
 |---|---|---|
@@ -104,12 +107,13 @@ description: >-
 | 性能问题 | 定位性能瓶颈或验证性能优化 | [`playbooks/perf-issue.md`](playbooks/perf-issue.md) |
 | 原型 | 用一次性实验比较候选设计 | [`playbooks/prototype.md`](playbooks/prototype.md) |
 
-### 独立高频技能速查
+### 高频技能速查
 
-以下技能可在单代理模式独立触发，也可按需在 Swarm brief 中按名称或路径引用。
+以下技能均已禁用普通对话自动触发（`disable-model-invocation: true`），在 Swarm 中按路径按需读取或在 brief 中引用，也可由用户显式 `/<skill>` 触发。
 
 | 技能 | 定位 | 路径 |
 |---|---|---|
+| `polish` | 审查 → 修复 → 复审闭环至无阻塞问题（最多 3 轮，超限询问用户） | [`../polish/SKILL.md`](../polish/SKILL.md) |
 | `how` | 代码结构与运行链路追踪 | [`../how/SKILL.md`](../how/SKILL.md) |
 | `why` | Git 历史与设计动机溯源 | [`../why/SKILL.md`](../why/SKILL.md) |
 | `teach` | 面向人的系统讲解与概念梳理 | [`../teach/SKILL.md`](../teach/SKILL.md) |

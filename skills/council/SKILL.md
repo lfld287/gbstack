@@ -2,6 +2,7 @@
 name: council
 description: >-
   仅在用户显式触发 `/council` 或点名 `council` 时使用。常规 Review Gate 与普通代码或 PR 审查不自动升级。默认由三家提供商的成员独立只读评审代码、PR、方案或设计，可经裁决和最小修复复审至收敛。
+disable-model-invocation: true
 ---
 
 # 多模型评议

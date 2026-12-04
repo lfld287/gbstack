@@ -2,6 +2,7 @@
 name: why
 description: >-
   用于「为什么这样设计」（why does X work this way、why we picked Y）、设计动机（design rationale）、回归原因（regression cause）、事后复盘（postmortem）或有数据支撑的阈值由来（threshold rationale）。运行时行为用 how。
+disable-model-invocation: true
 ---
 
 # 从记录解释设计决策

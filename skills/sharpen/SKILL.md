@@ -2,6 +2,7 @@
 name: sharpen
 description: >-
   `/sharpen`、`make it deeper, not bigger`、把任务做深或以专家视角重写 prompt 时使用。
+disable-model-invocation: true
 ---
 
 # 用专家视角重写 prompt

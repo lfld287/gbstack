@@ -2,6 +2,7 @@
 name: ketchup
 description: >-
   `/ketchup`、`catch me up`、进展同步或待决事项同步时使用。汇总已核对的进展和用户需要拍板的事项。
+disable-model-invocation: true
 ---
 
 # 同步进展与待决事项

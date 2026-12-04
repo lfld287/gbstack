@@ -13,7 +13,7 @@ import sys
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 LAYERS = ("default", "user", "project")
-ROLE_SLOTS = ("recon", "plan", "implement")
+ROLE_SLOTS = ("recon", "plan", "implement", "monitor")
 REVIEW_SLOTS = ("review", "interrogate", "council")
 ROLE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
 NATIVE_FALLBACK_FLAGS = ("fallbackToNativeOnPreflightFail", "fallbackToNativeOnTransientFailure")
@@ -242,12 +242,6 @@ class Resolver:
                     source,
                     field,
                     "slots.coordinator was removed; gbstack no longer configures coordinator",
-                )
-            if path == ("slots",) and key == "monitor":
-                raise ConfigError(
-                    source,
-                    field,
-                    "slots.monitor was removed; gbstack no longer manages monitor",
                 )
             if len(path) == 2 and path[0] == "roles" and key == "codex":
                 raise ConfigError(
